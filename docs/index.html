@@ -1,0 +1,623 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>SWARM JETWAYS // 10v10 Air Combat &amp; OBJ Studio</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23050a14'/%3E%3Cpath d='M32 8L40 28L58 38L58 43L39 39L37 51L44 56L44 59L32 56L20 59L20 56L27 51L25 39L6 43L6 38L24 28Z' fill='%2338bdf8'/%3E%3C/svg%3E"
+    />
+    <script type="module" crossorigin src="./assets/index-1P41Jaie.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-BN3fJj7P.css">
+  </head>
+  <body class="loader-open mode-desktop">
+    <div id="app">
+      <!-- Full-Viewport 3D WebGL Canvas Host -->
+      <div id="canvas-host" aria-label="3D Fighter Jet Open World Viewport"></div>
+
+      <!-- Pre-Flight Game Loader & Squadron Selector Overlay -->
+      <section id="game-loader-overlay" class="game-loader-overlay" role="dialog" aria-modal="true" aria-labelledby="loader-main-title">
+        <div class="loader-grid-backdrop" aria-hidden="true"></div>
+        <div class="loader-card">
+          <div class="loader-header">
+            <div class="loader-eyebrow">SWARM JETWAYS // 10v10 AIR COMBAT</div>
+            <h1 id="loader-main-title" class="loader-title">TACTICAL SORTIE BRIEFING</h1>
+            <p class="loader-brief">
+              <span class="brief-blue">YOU FLY TEAM BLUE</span> vs <span class="brief-red">TEAM RED</span>
+              <span class="brief-sep">·</span>
+              <span>5:00 MATCH</span>
+              <span class="brief-sep">·</span>
+              <span>5 MISSILE HITS = KILL</span>
+            </p>
+          </div>
+
+          <div class="loader-progress-block" aria-live="polite">
+            <div class="loader-progress-head">
+              <span id="loader-status-text">INITIALIZING WORLD &amp; TEXTURES...</span>
+              <strong id="loader-progress-pct">12%</strong>
+            </div>
+            <div class="loader-progress-track">
+              <div id="loader-progress-fill" class="loader-progress-fill" style="width: 12%"></div>
+            </div>
+          </div>
+
+          <div class="loader-section-label">SELECT SQUADRON AIRFRAME</div>
+          <div id="loader-jet-grid" class="loader-jet-grid">
+            <button type="button" class="loader-jet-card active" data-loader-jet="f22-raptor" style="--jet-accent: #38bdf8">
+              <div class="loader-jet-head">
+                <div>
+                  <div class="loader-jet-name">F-22A Raptor</div>
+                  <div class="loader-jet-role">APEX-01 · Stealth Air Superiority</div>
+                </div>
+                <span class="loader-jet-badge">[1]</span>
+              </div>
+              <div class="loader-jet-stats">
+                <div class="loader-stat-row">
+                  <span>SPD</span>
+                  <div class="loader-stat-track"><div class="loader-stat-fill" style="width: 92%"></div></div>
+                  <strong>92</strong>
+                </div>
+                <div class="loader-stat-row">
+                  <span>AGL</span>
+                  <div class="loader-stat-track"><div class="loader-stat-fill" style="width: 90%"></div></div>
+                  <strong>90</strong>
+                </div>
+                <div class="loader-stat-row">
+                  <span>STL</span>
+                  <div class="loader-stat-track"><div class="loader-stat-fill" style="width: 98%"></div></div>
+                  <strong>98</strong>
+                </div>
+              </div>
+            </button>
+
+            <button type="button" class="loader-jet-card" data-loader-jet="su57-strike" style="--jet-accent: #fb7185">
+              <div class="loader-jet-head">
+                <div>
+                  <div class="loader-jet-name">Su-57 Felon</div>
+                  <div class="loader-jet-role">STRIKE-02 · Supercruise Strike Fighter</div>
+                </div>
+                <span class="loader-jet-badge">[2]</span>
+              </div>
+              <div class="loader-jet-stats">
+                <div class="loader-stat-row">
+                  <span>SPD</span>
+                  <div class="loader-stat-track"><div class="loader-stat-fill" style="width: 96%"></div></div>
+                  <strong>96</strong>
+                </div>
+                <div class="loader-stat-row">
+                  <span>AGL</span>
+                  <div class="loader-stat-track"><div class="loader-stat-fill" style="width: 95%"></div></div>
+                  <strong>95</strong>
+                </div>
+                <div class="loader-stat-row">
+                  <span>STL</span>
+                  <div class="loader-stat-track"><div class="loader-stat-fill" style="width: 84%"></div></div>
+                  <strong>84</strong>
+                </div>
+              </div>
+            </button>
+
+            <button type="button" class="loader-jet-card" data-loader-jet="x02-valkyrie" style="--jet-accent: #34d399">
+              <div class="loader-jet-head">
+                <div>
+                  <div class="loader-jet-name">X-02S Valkyrie</div>
+                  <div class="loader-jet-role">PROTO-03 · Forward-Swept Interceptor</div>
+                </div>
+                <span class="loader-jet-badge">[3]</span>
+              </div>
+              <div class="loader-jet-stats">
+                <div class="loader-stat-row">
+                  <span>SPD</span>
+                  <div class="loader-stat-track"><div class="loader-stat-fill" style="width: 100%"></div></div>
+                  <strong>100</strong>
+                </div>
+                <div class="loader-stat-row">
+                  <span>AGL</span>
+                  <div class="loader-stat-track"><div class="loader-stat-fill" style="width: 98%"></div></div>
+                  <strong>98</strong>
+                </div>
+                <div class="loader-stat-row">
+                  <span>STL</span>
+                  <div class="loader-stat-track"><div class="loader-stat-fill" style="width: 90%"></div></div>
+                  <strong>90</strong>
+                </div>
+              </div>
+            </button>
+          </div>
+
+          <div class="loader-actions">
+            <button type="button" id="btn-launch-game" class="btn-launch-game">
+              <span class="launch-glow" aria-hidden="true"></span>
+              <span class="launch-label">LAUNCH SORTIE (PLAY)</span>
+            </button>
+            <button type="button" id="btn-open-hangar-loader" class="btn-hangar-loader">
+              Hangar / Export .OBJ
+            </button>
+          </div>
+
+          <div class="loader-controls-note">
+            <span class="note-desktop"><b>DESKTOP:</b> W/S Pitch · A/D Roll · F/LMB Missile · G/RMB Cannon · X Flares · SPACE Afterburner</span>
+            <span class="note-mobile"><b>MOBILE:</b> Left Thumbstick Fly · Right MSL / GUN / FLARE / AB · THR Slider</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tactical Aviation HUD Overlay -->
+      <div id="hud-overlay">
+        <!-- Subtle Damage / Incoming Missile Vignette Flash -->
+        <div id="hud-damage-flash" class="hud-damage-flash" aria-hidden="true"></div>
+
+        <!-- Screen-Space IFF Markers Pool (Blue Allies + Red Enemies) -->
+        <div id="hud-iff-layer" class="hud-iff-layer" aria-hidden="true"></div>
+
+        <!-- Off-Screen Target Directional Arrow -->
+        <div id="hud-offscreen-arrow" class="hud-offscreen-arrow hidden" aria-hidden="true">
+          <div id="hud-offscreen-chevron" class="offscreen-chevron">
+            <svg viewBox="0 0 28 28" width="24" height="24">
+              <polygon points="14,2 25,24 14,18 3,24" />
+            </svg>
+          </div>
+          <div id="hud-offscreen-meta" class="offscreen-meta">CRIMSON-1 · 820m</div>
+        </div>
+
+        <!-- Top Bar -->
+        <header class="hud-topbar">
+          <div class="hud-topbar-left">
+            <div class="callsign-pill">
+              <span class="status-dot" id="hud-status-dot"></span>
+              <span id="hud-callsign">APEX-01 // F-22A RAPTOR</span>
+            </div>
+            <button type="button" class="hud-chip" id="btn-camera-mode" title="Cycle Camera Mode (C)">
+              CAM: <strong id="hud-camera-label">CHASE</strong> [C]
+            </button>
+            <span class="hud-flag" id="hud-flag-autolevel" title="Auto-Level (L)">AUTO-LVL</span>
+            <span class="hud-flag" id="hud-flag-mouse" title="Mouse Flight Aim (M)">MOUSE</span>
+            <span class="hud-flag" id="hud-flag-invert" title="Invert Pitch (V)">INV-PITCH</span>
+          </div>
+
+          <!-- Heading Compass Tape -->
+          <div class="hud-compass-wrap" aria-label="Heading Indicator">
+            <div class="hud-compass-track" id="hud-heading-tape"></div>
+            <div class="hud-compass-caret"></div>
+            <div class="hud-compass-readout" id="hud-heading-val">000°</div>
+          </div>
+
+          <div class="hud-topbar-right">
+            <div class="hud-rings-badge" title="Sky Rings Cleared">
+              <span class="rings-icon">◎</span>
+              <span id="hud-rings-score">0 / 0 RINGS</span>
+            </div>
+            <button type="button" class="hud-chip" id="btn-audio" title="Toggle Engine Audio">
+              AUDIO: <strong id="hud-audio-label">ON</strong>
+            </button>
+            <button type="button" class="hud-chip hud-chip-accent" id="btn-toggle-studio" title="Toggle Hangar &amp; Export Studio">
+              STUDIO &amp; OBJ
+            </button>
+          </div>
+        </header>
+
+        <!-- Tactical Battle Scoreboard & 5:00 Match Timer -->
+        <div id="hud-scoreboard" class="hud-scoreboard" aria-label="10v10 Team Battle Scoreboard">
+          <div class="scoreboard-top-meta">
+            <span class="scoreboard-mode-badge">10v10 TEAM BATTLE</span>
+            <span class="scoreboard-kd">YOU <strong id="hud-player-kills">0</strong>K · <strong id="hud-player-deaths">0</strong>D</span>
+          </div>
+          <div class="scoreboard-main">
+            <div class="score-team score-team-blue">
+              <span class="team-tag">BLUE</span>
+              <strong id="hud-score-blue">00</strong>
+            </div>
+            <div class="score-timer-pill" id="hud-match-timer">05:00</div>
+            <div class="score-team score-team-red">
+              <strong id="hud-score-red">00</strong>
+              <span class="team-tag">RED</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Compact Kill Feed (Top-Left below topbar) -->
+        <div id="hud-kill-feed" class="hud-kill-feed" aria-live="polite"></div>
+
+        <!-- Dynamic Target Lock-On Bracket & Gun Lead Pip -->
+        <div id="hud-target-bracket" class="hud-target-bracket hidden" aria-hidden="true">
+          <svg class="target-bracket-svg" viewBox="0 0 64 64">
+            <circle cx="32" cy="32" r="24" class="target-lock-track" />
+            <circle cx="32" cy="32" r="24" class="target-lock-ring" id="hud-target-lock-ring" />
+            <path d="M 10 20 L 10 10 L 20 10 M 44 10 L 54 10 L 54 20 M 54 44 L 54 54 L 44 54 M 20 54 L 10 54 L 10 44" class="target-corners" />
+          </svg>
+          <div class="target-bracket-meta">
+            <div class="target-meta-row">
+              <span id="hud-target-callsign">RED-01</span>
+              <span id="hud-target-dist">950m</span>
+            </div>
+            <div class="target-hp-track">
+              <div class="target-hp-fill" id="hud-target-hp-bar"></div>
+            </div>
+            <div class="target-lock-tag" id="hud-target-lock-tag">LOCKING</div>
+          </div>
+        </div>
+
+        <div id="hud-lead-pip" class="hud-lead-pip hidden" aria-hidden="true">
+          <span class="lead-pip-ring"></span>
+          <span class="lead-pip-dot"></span>
+        </div>
+
+        <!-- Center Hitmarker Flash (X) -->
+        <div id="hud-hitmarker" class="hud-hitmarker" aria-hidden="true">
+          <svg viewBox="0 0 40 40" width="38" height="38">
+            <line x1="7" y1="7" x2="15" y2="15" />
+            <line x1="33" y1="7" x2="25" y2="15" />
+            <line x1="7" y1="33" x2="15" y2="25" />
+            <line x1="33" y1="33" x2="25" y2="25" />
+          </svg>
+        </div>
+
+        <!-- Center Pitch Ladder & Roll Indicator SVG -->
+        <div class="hud-center-reticle" aria-hidden="true">
+          <div id="hud-missile-alert" class="hud-alert hud-alert-missile hidden">
+            WARNING // MISSILE INBOUND
+          </div>
+
+          <svg id="hud-center-svg" viewBox="-220 -220 440 440">
+            <!-- Bank Angle Arc -->
+            <path d="M -125 -88 A 152 152 0 0 1 125 -88" class="hud-arc" />
+            <g class="hud-bank-ticks">
+              <line x1="0" y1="-152" x2="0" y2="-164" />
+              <line x1="-52" y1="-143" x2="-56" y2="-153" />
+              <line x1="52" y1="-143" x2="56" y2="-153" />
+              <line x1="-107" y1="-108" x2="-116" y2="-117" />
+              <line x1="107" y1="-108" x2="116" y2="-117" />
+            </g>
+            <g id="hud-roll-pointer">
+              <polygon points="0,-149 -6,-137 6,-137" class="hud-fill-primary" />
+            </g>
+
+            <!-- Clipped Pitch Ladder -->
+            <defs>
+              <clipPath id="pitch-clip">
+                <rect x="-150" y="-120" width="300" height="240" />
+              </clipPath>
+            </defs>
+            <g clip-path="url(#pitch-clip)">
+              <g id="hud-pitch-ladder"></g>
+            </g>
+
+            <!-- Fixed Aircraft Waterline / Boresight -->
+            <g class="hud-boresight">
+              <polyline points="-34,0 -12,0 -6,7 0,0 6,7 12,0 34,0" />
+              <circle cx="0" cy="0" r="2.2" class="hud-fill-primary" />
+            </g>
+
+            <!-- Flight Path Vector -->
+            <g id="hud-fpv">
+              <circle cx="0" cy="0" r="8" />
+              <line x1="-18" y1="0" x2="-8" y2="0" />
+              <line x1="8" y1="0" x2="18" y2="0" />
+              <line x1="0" y1="-8" x2="0" y2="-15" />
+            </g>
+          </svg>
+
+          <!-- Terrain Proximity / Stall Warning -->
+          <div id="hud-terrain-alert" class="hud-alert hidden">
+            PULL UP // TERRAIN PROXIMITY
+          </div>
+          <div id="hud-crash-alert" class="hud-alert hud-alert-critical hidden">
+            IMPACT DETECTED // AUTO-RECOVERING
+          </div>
+          <div id="hud-respawn-alert" class="hud-alert hud-alert-critical hidden">
+            AIRFRAME DESTROYED // RESPAWNING <span id="hud-respawn-sec">3.0</span>s
+          </div>
+        </div>
+
+        <!-- Combat Action Attribution Banner ("DIRECT HIT -> CRIMSON-1 [4/5]", "HIT BY BANDIT-2 (-20%)") -->
+        <div id="hud-combat-banner" class="hud-combat-banner hidden" aria-live="polite"></div>
+
+        <!-- Left Telemetry Column: Airspeed, Mach, Throttle -->
+        <aside class="hud-side hud-side-left">
+          <div class="hud-metric-box">
+            <span class="metric-label">IAS</span>
+            <span class="metric-value" id="hud-speed">150</span>
+            <span class="metric-unit">KTS</span>
+          </div>
+          <div class="hud-submetric-row">
+            <span>MACH <strong id="hud-mach">0.44</strong></span>
+            <span id="hud-ab-badge" class="badge-ab">AB</span>
+            <span id="hud-brk-badge" class="badge-brk">BRK</span>
+          </div>
+          <div class="hud-throttle-panel">
+            <div class="throttle-header">
+              <span>THR</span>
+              <span id="hud-throttle-pct">65%</span>
+            </div>
+            <div class="throttle-track">
+              <div class="throttle-fill" id="hud-throttle-bar"></div>
+            </div>
+          </div>
+        </aside>
+
+        <!-- Right Telemetry Column: Altitude, AGL, Pitch, G-Force -->
+        <aside class="hud-side hud-side-right">
+          <div class="hud-metric-box">
+            <span class="metric-label">ALT</span>
+            <span class="metric-value" id="hud-alt-asl">0240</span>
+            <span class="metric-unit">M</span>
+          </div>
+          <div class="hud-submetric-row">
+            <span>AGL <strong id="hud-alt-agl">222</strong>m</span>
+          </div>
+          <div class="hud-telemetry-grid">
+            <div><span>PITCH</span><strong id="hud-pitch">+0.0°</strong></div>
+            <div><span>ROLL</span><strong id="hud-roll">+0.0°</strong></div>
+            <div><span>G-LOAD</span><strong id="hud-gforce">1.0G</strong></div>
+          </div>
+        </aside>
+
+        <!-- Mobile Compact Telemetry Pill (Visible only in mobile mode) -->
+        <div id="mobile-telemetry-pill" class="mobile-telemetry-pill" aria-hidden="true">
+          <span>IAS <strong id="mobile-ias-val">150</strong></span>
+          <span>M <strong id="mobile-mach-val">0.44</strong></span>
+          <span>ALT <strong id="mobile-alt-val">240</strong>m</span>
+        </div>
+
+        <!-- Bottom-Left Radar Minimap & Desktop Controls Hint -->
+        <div class="hud-bottom-left">
+          <div class="radar-card">
+            <canvas id="radar-canvas" width="176" height="176"></canvas>
+            <div class="radar-caption">TAC RADAR // 4.8 KM</div>
+          </div>
+          <div class="controls-strip" id="controls-strip">
+            <span><b>W/S</b> Pitch</span>
+            <span><b>A/D</b> Roll</span>
+            <span><b>Q/E</b> Yaw</span>
+            <span><b>SHIFT/CTRL</b> Thr</span>
+            <span><b>SPACE</b> AB</span>
+            <span><b>B</b> Brake</span>
+            <span><b>F/LMB</b> Missile</span>
+            <span><b>G/RMB</b> Cannon</span>
+            <span><b>X</b> Flares</span>
+            <span><b>C</b> Cam</span>
+            <span><b>H</b> Hangar</span>
+            <span><b>O</b> Orbit</span>
+            <span><b>R</b> Reset</span>
+            <span><b>N</b> Match</span>
+            <span><b>1/2/3</b> Jets</span>
+          </div>
+        </div>
+
+        <!-- Bottom-Right Combat Armor (5x20% Missile Hits) & Weapon + Flare Status -->
+        <section id="hud-combat-panel" class="hud-combat-panel" aria-label="Armor and Weapons Status">
+          <div class="combat-hp-block">
+            <div class="combat-row-head">
+              <span class="combat-label">ARMOR <small id="hud-hp-hits">5/5</small></span>
+              <strong class="combat-hp-pct" id="hud-hp-pct">100%</strong>
+            </div>
+            <div class="hp-segments" id="hud-hp-segments" data-tier="high">
+              <div class="hp-segment"><div class="hp-segment-fill"></div></div>
+              <div class="hp-segment"><div class="hp-segment-fill"></div></div>
+              <div class="hp-segment"><div class="hp-segment-fill"></div></div>
+              <div class="hp-segment"><div class="hp-segment-fill"></div></div>
+              <div class="hp-segment"><div class="hp-segment-fill"></div></div>
+            </div>
+          </div>
+
+          <div class="combat-weapons-grid">
+            <div class="weapon-box" id="hud-weapon-missile">
+              <div class="weapon-head">
+                <span>MSL [F]</span>
+                <strong id="hud-missile-count">6/6</strong>
+              </div>
+              <div class="weapon-track">
+                <div class="weapon-fill weapon-fill-missile" id="hud-missile-reload-bar"></div>
+              </div>
+              <div class="weapon-status" id="hud-missile-status">READY</div>
+            </div>
+
+            <div class="weapon-box" id="hud-weapon-gun">
+              <div class="weapon-head">
+                <span>20MM [G]</span>
+                <strong id="hud-gun-status">READY</strong>
+              </div>
+              <div class="weapon-track">
+                <div class="weapon-fill weapon-fill-gun" id="hud-gun-heat-bar"></div>
+              </div>
+              <div class="weapon-status" id="hud-gun-sub">CANNON</div>
+            </div>
+
+            <div class="weapon-box" id="hud-weapon-flare">
+              <div class="weapon-head">
+                <span>FLR [X]</span>
+                <strong id="hud-flare-count">6/6</strong>
+              </div>
+              <div class="weapon-track">
+                <div class="weapon-fill weapon-fill-flare" id="hud-flare-bar"></div>
+              </div>
+              <div class="weapon-status" id="hud-flare-status">READY</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Mobile Virtual Flight & Combat Controls (Auto-shown on Touch / Mobile Mode) -->
+        <div id="mobile-controls" class="mobile-controls" aria-label="Mobile Touch Flight Controls">
+          <div class="mobile-left-cluster">
+            <div id="mobile-stick-zone" class="mobile-stick-zone" aria-label="Pitch and Roll Thumbstick">
+              <div id="mobile-stick-base" class="mobile-stick-base">
+                <span class="stick-axis stick-axis-h"></span>
+                <span class="stick-axis stick-axis-v"></span>
+                <span class="stick-label">PITCH · ROLL</span>
+                <div id="mobile-stick-knob" class="mobile-stick-knob"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="mobile-right-cluster">
+            <div id="mobile-thr-wrap" class="mobile-thr-wrap" aria-label="Throttle Slider">
+              <span class="mobile-thr-label">THR</span>
+              <div id="mobile-thr-track" class="mobile-thr-track">
+                <div id="mobile-thr-fill" class="mobile-thr-fill" style="height: 65%"></div>
+                <div id="mobile-thr-thumb" class="mobile-thr-thumb" style="bottom: 65%"></div>
+              </div>
+              <span id="mobile-thr-val" class="mobile-thr-val">65%</span>
+            </div>
+
+            <div class="mobile-action-grid">
+              <button type="button" id="btn-mobile-missile" class="mobile-btn mobile-btn-missile">
+                <strong>MISSILE</strong>
+                <span>LOCK &amp; FIRE</span>
+              </button>
+              <button type="button" id="btn-mobile-gun" class="mobile-btn mobile-btn-gun">
+                <strong>GUN</strong>
+                <span>20MM</span>
+              </button>
+              <button type="button" id="btn-mobile-flare" class="mobile-btn mobile-btn-flare">
+                <strong>FLARE</strong>
+                <span id="mobile-flare-badge">DECOY</span>
+              </button>
+              <button type="button" id="btn-mobile-ab" class="mobile-btn mobile-btn-ab">
+                <strong>BOOST</strong>
+                <span>AFTERBURNER</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Event Toast Banner -->
+        <div id="hud-toast" class="hud-toast hidden"></div>
+
+        <!-- 5-Minute Match Over / Winner Modal -->
+        <div id="match-result-modal" class="match-modal hidden" role="dialog" aria-modal="true" aria-labelledby="match-winner-title">
+          <div class="match-modal-card" id="match-modal-card">
+            <div class="match-modal-eyebrow">5:00 TEAM BATTLE COMPLETE</div>
+            <h2 class="match-winner-title" id="match-winner-title">BLUE TEAM VICTORY</h2>
+            <div class="match-final-scores">
+              <div class="match-score-box match-score-blue">
+                <span>BLUE TEAM</span>
+                <strong id="match-final-blue">00</strong>
+              </div>
+              <div class="match-score-vs">VS</div>
+              <div class="match-score-box match-score-red">
+                <span>RED TEAM</span>
+                <strong id="match-final-red">00</strong>
+              </div>
+            </div>
+            <div class="match-player-stats">
+              <div><span>YOUR KILLS</span><strong id="match-player-kills">0</strong></div>
+              <div><span>DEATHS</span><strong id="match-player-deaths">0</strong></div>
+              <div><span>HITS LANDED</span><strong id="match-player-hits">0</strong></div>
+            </div>
+            <button type="button" class="btn-rematch" id="btn-rematch">
+              Play Again (New 5:00 Match)
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Collapsible Hangar & OBJ Export Studio Drawer -->
+      <aside id="studio-panel" class="studio-panel collapsed">
+        <div class="studio-header">
+          <div>
+            <div class="studio-eyebrow">3D ASSET &amp; FLIGHT STUDIO</div>
+            <h1 class="studio-title">Hangar &amp; OBJ Export</h1>
+          </div>
+          <button type="button" class="icon-btn" id="btn-close-studio" title="Collapse Studio">✕</button>
+        </div>
+
+        <!-- View Mode Switcher -->
+        <div class="view-mode-tabs" role="tablist" aria-label="Viewport Mode">
+          <button type="button" class="mode-tab active" data-mode="flight" id="tab-mode-flight">
+            Flight Sim [C]
+          </button>
+          <button type="button" class="mode-tab" data-mode="hangar" id="tab-mode-hangar">
+            Hangar Orbit [H]
+          </button>
+          <button type="button" class="mode-tab" data-mode="world-orbit" id="tab-mode-world">
+            World Orbit [O]
+          </button>
+        </div>
+
+        <div class="studio-scroll">
+          <!-- Section 1: Fighter Fleet -->
+          <section class="studio-section">
+            <div class="section-head">
+              <h2>Fighter Fleet</h2>
+              <span class="section-hint">Keys 1 / 2 / 3</span>
+            </div>
+            <div id="jet-cards-container" class="jet-cards-list"></div>
+          </section>
+
+          <!-- Section 2: Wavefront OBJ Exporter -->
+          <section class="studio-section">
+            <div class="section-head">
+              <h2>Wavefront OBJ Export</h2>
+              <span class="section-hint">Origin-Aligned</span>
+            </div>
+
+            <div class="export-list" id="export-list">
+              <div class="export-row">
+                <div class="export-info">
+                  <div class="export-name">Full Open World</div>
+                  <div class="export-meta" id="meta-export-all">Calculating geometry...</div>
+                </div>
+                <button type="button" class="btn-export" id="btn-export-world-all" data-export="world-all">
+                  Download World (.obj)
+                </button>
+              </div>
+
+              <div class="export-row">
+                <div class="export-info">
+                  <div class="export-name">Terrain &amp; Ocean Only</div>
+                  <div class="export-meta" id="meta-export-terrain">Calculating geometry...</div>
+                </div>
+                <button type="button" class="btn-export" id="btn-export-terrain" data-export="world-terrain">
+                  Download Terrain (.obj)
+                </button>
+              </div>
+
+              <div class="export-row">
+                <div class="export-info">
+                  <div class="export-name">Structures &amp; Landmarks</div>
+                  <div class="export-meta" id="meta-export-structures">Calculating geometry...</div>
+                </div>
+                <button type="button" class="btn-export" id="btn-export-structures" data-export="world-structures">
+                  Download Structures (.obj)
+                </button>
+              </div>
+
+              <div class="export-row export-row-highlight">
+                <div class="export-info">
+                  <div class="export-name" id="active-jet-export-title">Active Jet (F-22A Raptor)</div>
+                  <div class="export-meta" id="meta-export-active-jet">Calculating geometry...</div>
+                </div>
+                <button type="button" class="btn-export btn-export-primary" id="btn-export-active-jet" data-export="active-jet">
+                  Download Jet (.obj)
+                </button>
+              </div>
+            </div>
+
+            <div class="export-status-box" id="export-status-box">
+              Ready. Exported models exclude sky domes, VFX trails, and HUD markers.
+            </div>
+          </section>
+
+          <!-- Section 3: Landmarks & Flight Assist -->
+          <section class="studio-section">
+            <div class="section-head">
+              <h2>Landmarks &amp; Flight</h2>
+              <button type="button" class="btn-mini" id="btn-reset-flight" title="Reset Takeoff (R)">
+                Reset [R]
+              </button>
+            </div>
+            <div id="landmark-list" class="landmark-grid"></div>
+            <div class="assist-toggles">
+              <button type="button" class="btn-toggle" id="btn-toggle-autolevel">Auto-Level [L]</button>
+              <button type="button" class="btn-toggle" id="btn-toggle-invert">Invert Pitch [V]</button>
+              <button type="button" class="btn-toggle" id="btn-toggle-mouse">Mouse Aim [M]</button>
+            </div>
+          </section>
+        </div>
+      </aside>
+    </div>
+
+  </body>
+</html>
