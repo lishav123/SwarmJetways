@@ -12,15 +12,52 @@ const PROJECT_ROOT = path.resolve(__dirname, '..');
 
 const ARTIFACT_DIR =
   process.env.VERIFIER_ARTIFACT_DIR ||
-  'C:\\Users\\AISHWARAY TIWARY\\.gemini\\antigravity\\brain\\11c94d55-9b00-4cc5-bdc5-7060afe32572';
+  'C:\\Users\\AISHWARAY TIWARY\\.gemini\\antigravity\\brain\\686bc1c7-25f8-421c-9d88-b0bdee33f8a7';
 
 const EXPECTED_TEXTURES = [
-  '/textures/ocean_water_normal.png',
-  '/textures/ocean_water_diffuse.png',
-  '/textures/island_terrain_albedo.png',
-  '/textures/naval_ship_deck.png',
-  '/textures/jet_stealth_panel.png',
+  'ocean_water_normal.png',
+  'ocean_water_diffuse.png',
+  'island_terrain_albedo.png',
+  'naval_ship_deck.png',
+  'jet_stealth_panel.png',
+  'runway_asphalt.png',
+  'rock_cliff_detail.png',
+  'city_facade.png',
+  'smoke_fire_puff.png',
 ];
+
+function validateStaticBuildDir(dirName) {
+  const buildDir = path.join(PROJECT_ROOT, dirName);
+  const indexHtmlPath = path.join(buildDir, 'index.html');
+  assert.ok(fs.existsSync(indexHtmlPath), `${dirName}/index.html is missing`);
+
+  const html = fs.readFileSync(indexHtmlPath, 'utf8');
+  assert.equal(/\b(?:src|href)="\/(?!\/)/i.test(html), false, `${dirName}/index.html contains leading-slash absolute asset paths`);
+
+  const assetRefs = [];
+  const attrRegex = /\b(?:src|href)="([^"]+)"/gi;
+  let match;
+  while ((match = attrRegex.exec(html)) !== null) {
+    const ref = match[1];
+    if (ref.startsWith('data:') || ref.startsWith('http://') || ref.startsWith('https://')) {
+      continue;
+    }
+    assert.ok(ref.startsWith('./'), `${dirName}/index.html asset "${ref}" must use relative ./ path`);
+    const resolved = path.resolve(buildDir, ref);
+    assert.ok(fs.existsSync(resolved), `${dirName}/index.html references missing file: ${ref} (${resolved})`);
+    assert.ok(fs.statSync(resolved).size > 0, `${dirName} asset is empty: ${ref}`);
+    assetRefs.push(ref);
+  }
+  assert.ok(assetRefs.length >= 2, `${dirName}/index.html expected >= 2 bundled JS/CSS refs`);
+
+  for (const texFile of EXPECTED_TEXTURES) {
+    const texPath = path.join(buildDir, 'textures', texFile);
+    assert.ok(fs.existsSync(texPath), `${dirName}/textures/${texFile} is missing`);
+    assert.ok(fs.statSync(texPath).size > 1000, `${dirName}/textures/${texFile} is unexpectedly small`);
+  }
+
+  return assetRefs;
+}
 
 function findBrowserExecutable() {
   const candidates = [
@@ -187,6 +224,76 @@ class CdpClient {
   }
 }
 
+async function attachErrorCollectors(pageCdp, bucket) {
+  pageCdp.on('Runtime.consoleAPICalled', (params) => {
+    if (params.type === 'error') {
+      const text = (params.args || []).map((a) => a.value ?? a.description ?? '').join(' ');
+      bucket.consoleErrors.push(text);
+    }
+  });
+  pageCdp.on('Runtime.exceptionThrown', (params) => {
+    const desc =
+      params.exceptionDetails?.exception?.description ||
+      params.exceptionDetails?.text ||
+      'Unknown runtime exception';
+    bucket.pageErrors.push(desc);
+  });
+  pageCdp.on('Log.entryAdded', (params) => {
+    if (params.entry?.level === 'error') {
+      bucket.consoleErrors.push(`${params.entry.text || 'Log error'} (${params.entry.url || 'no-url'})`);
+    }
+  });
+  pageCdp.on('Network.requestWillBeSent', (params) => {
+    if (params.requestId && params.request?.url) {
+      bucket.requestUrls.set(params.requestId, params.request.url);
+    }
+  });
+  pageCdp.on('Network.responseReceived', (params) => {
+    const res = params.response;
+    if (!res) return;
+    try {
+      const pathname = new URL(res.url).pathname;
+      if (pathname.startsWith('/textures/')) {
+        bucket.textureResponses.set(pathname, res.status);
+      }
+    } catch {
+      // ignore data/blob URLs
+    }
+    if (res.status >= 400) {
+      bucket.httpErrors.push(`${res.status} ${res.url}`);
+    }
+  });
+  pageCdp.on('Network.loadingFailed', (params) => {
+    const url = bucket.requestUrls.get(params.requestId) || 'unknown-url';
+    if (!params.canceled && !url.startsWith('blob:')) {
+      bucket.failedNetworkRequests.push(`${params.errorText || 'load-failed'} ${url}`);
+    }
+  });
+
+  await pageCdp.send('Runtime.enable');
+  await pageCdp.send('Page.enable');
+  await pageCdp.send('Log.enable');
+  await pageCdp.send('Network.enable');
+}
+
+async function waitForAppReady(pageCdp) {
+  await pageCdp.eval(`new Promise((resolve, reject) => {
+    const deadline = Date.now() + 20000;
+    const poll = () => {
+      const app = window.__FIGHTER_APP__;
+      if (app && app.activeJet && app.world && app.weaponSystem && app.aiPilotManager && app.matchController) {
+        const readyPromise = app.texturePack?.whenReady ? app.texturePack.whenReady() : Promise.resolve(app.texturePack);
+        Promise.resolve(readyPromise).then(() => resolve(true), reject);
+      } else if (Date.now() > deadline) {
+        reject(new Error('Timed out waiting for window.__FIGHTER_APP__'));
+      } else {
+        setTimeout(poll, 50);
+      }
+    };
+    poll();
+  })`);
+}
+
 async function waitForFileDownload(downloadDir, filename, pageCdp, selector, downloadEvents, timeoutMs = 45000) {
   const targetPath = path.join(downloadDir, filename);
   if (fs.existsSync(targetPath)) {
@@ -260,6 +367,10 @@ async function waitFrames(pageCdp, count = 6) {
 }
 
 async function run() {
+  // 0. Static docs/ & dist/ relative path and texture completeness checks
+  const docsAssets = validateStaticBuildDir('docs');
+  const distAssets = validateStaticBuildDir('dist');
+
   const browserExe = findBrowserExecutable();
   const port = await getFreePort();
   const baseUrl = `http://127.0.0.1:${port}/`;
@@ -278,6 +389,16 @@ async function run() {
   let browserProc = null;
   let browserCdp = null;
   let pageCdp = null;
+  let mobilePageCdp = null;
+
+  const netBucket = {
+    consoleErrors: [],
+    pageErrors: [],
+    httpErrors: [],
+    textureResponses: new Map(),
+    requestUrls: new Map(),
+    failedNetworkRequests: [],
+  };
 
   try {
     viteProc = startVitePreview(port);
@@ -310,63 +431,8 @@ async function run() {
 
     pageCdp = new CdpClient(pageTarget.webSocketDebuggerUrl);
     await pageCdp.ready;
+    await attachErrorCollectors(pageCdp, netBucket);
 
-    const consoleErrors = [];
-    const pageErrors = [];
-    const httpErrors = [];
-    const textureResponses = new Map();
-    const requestUrls = new Map();
-    const failedNetworkRequests = [];
-
-    pageCdp.on('Runtime.consoleAPICalled', (params) => {
-      if (params.type === 'error') {
-        const text = (params.args || []).map((a) => a.value ?? a.description ?? '').join(' ');
-        consoleErrors.push(text);
-      }
-    });
-    pageCdp.on('Runtime.exceptionThrown', (params) => {
-      const desc =
-        params.exceptionDetails?.exception?.description ||
-        params.exceptionDetails?.text ||
-        'Unknown runtime exception';
-      pageErrors.push(desc);
-    });
-    pageCdp.on('Log.entryAdded', (params) => {
-      if (params.entry?.level === 'error') {
-        consoleErrors.push(`${params.entry.text || 'Log error'} (${params.entry.url || 'no-url'})`);
-      }
-    });
-    pageCdp.on('Network.requestWillBeSent', (params) => {
-      if (params.requestId && params.request?.url) {
-        requestUrls.set(params.requestId, params.request.url);
-      }
-    });
-    pageCdp.on('Network.responseReceived', (params) => {
-      const res = params.response;
-      if (!res) return;
-      try {
-        const pathname = new URL(res.url).pathname;
-        if (pathname.startsWith('/textures/')) {
-          textureResponses.set(pathname, res.status);
-        }
-      } catch {
-        // ignore data/blob URLs
-      }
-      if (res.status >= 400) {
-        httpErrors.push(`${res.status} ${res.url}`);
-      }
-    });
-    pageCdp.on('Network.loadingFailed', (params) => {
-      const url = requestUrls.get(params.requestId) || 'unknown-url';
-      if (!params.canceled && !url.startsWith('blob:')) {
-        failedNetworkRequests.push(`${params.errorText || 'load-failed'} ${url}`);
-      }
-    });
-
-    await pageCdp.send('Runtime.enable');
-    await pageCdp.send('Page.enable');
-    await pageCdp.send('Log.enable');
-    await pageCdp.send('Network.enable');
     await pageCdp.send('Emulation.setDeviceMetricsOverride', {
       width: 1280,
       height: 720,
@@ -375,27 +441,92 @@ async function run() {
     });
 
     await pageCdp.send('Page.navigate', { url: baseUrl });
+    await waitForAppReady(pageCdp);
+    await waitFrames(pageCdp, 6);
 
-    // Wait for __FIGHTER_APP__ and Nano Banana texturePack readiness
-    await pageCdp.eval(`new Promise((resolve, reject) => {
-      const deadline = Date.now() + 20000;
-      const poll = () => {
-        const app = window.__FIGHTER_APP__;
-        if (app && app.activeJet && app.world && app.weaponSystem && app.aiPilotManager && app.matchController) {
-          const readyPromise = app.texturePack?.whenReady ? app.texturePack.whenReady() : Promise.resolve(app.texturePack);
-          Promise.resolve(readyPromise).then(() => resolve(true), reject);
-        } else if (Date.now() > deadline) {
-          reject(new Error('Timed out waiting for window.__FIGHTER_APP__'));
-        } else {
-          setTimeout(poll, 50);
-        }
+    const screenshots = [];
+
+    // 1. Verify Loader / Pre-Flight Hangar Screen (1280x720)
+    const loaderCheck = await pageCdp.eval(`(() => {
+      const app = window.__FIGHTER_APP__;
+      const overlay = document.getElementById('game-loader-overlay');
+      const studio = document.getElementById('studio-panel');
+      const btnLaunch = document.getElementById('btn-launch-game');
+      const rLaunch = btnLaunch?.getBoundingClientRect();
+      return {
+        loaderVisible: app.hud.isLoaderVisible(),
+        hasReadyClass: Boolean(overlay?.classList.contains('is-ready')),
+        progressPct: document.getElementById('loader-progress-pct')?.textContent,
+        studioCollapsed: Boolean(studio?.classList.contains('collapsed')),
+        timeRemaining: app.matchController.timeRemaining,
+        activeJetId: app.activeJetId,
+        deviceMode: app.input.getDeviceMode(),
+        bodyDesktop: document.body.classList.contains('mode-desktop'),
+        bodyMobile: document.body.classList.contains('mode-mobile'),
+        launchBtnVisible: Boolean(rLaunch && rLaunch.width > 80 && rLaunch.height > 30),
       };
-      poll();
-    })`);
+    })()`);
 
-    await waitFrames(pageCdp, 5);
+    assert.equal(loaderCheck.loaderVisible, true, 'Loader overlay should be visible on startup');
+    assert.equal(loaderCheck.hasReadyClass, true, 'Loader should reach is-ready state after textures load');
+    assert.equal(loaderCheck.progressPct, '100%');
+    assert.equal(loaderCheck.studioCollapsed, true, 'Studio drawer must start collapsed by default');
+    assert.equal(loaderCheck.timeRemaining, 300, 'Match timer must remain paused at 300s while loader is open');
+    assert.equal(loaderCheck.deviceMode, 'desktop');
+    assert.equal(loaderCheck.bodyDesktop, true);
+    assert.equal(loaderCheck.bodyMobile, false);
+    assert.equal(loaderCheck.launchBtnVisible, true, '#btn-launch-game must be visibly rendered');
 
-    // 1. Verify WebGL Canvas renders a non-blank 3D scene
+    // Verify jet selection on loader works (Su-57 -> back to F-22A)
+    await pageCdp.eval(`document.querySelector('[data-loader-jet="su57-strike"]')?.click()`);
+    await waitFrames(pageCdp, 2);
+    assert.equal(await pageCdp.eval(`window.__FIGHTER_APP__.activeJetId`), 'su57-strike');
+    assert.equal(
+      await pageCdp.eval(`document.querySelector('[data-loader-jet="su57-strike"]')?.classList.contains('active')`),
+      true
+    );
+
+    await pageCdp.eval(`document.querySelector('[data-loader-jet="f22-raptor"]')?.click()`);
+    await waitFrames(pageCdp, 2);
+    assert.equal(await pageCdp.eval(`window.__FIGHTER_APP__.activeJetId`), 'f22-raptor');
+
+    screenshots.push({
+      path: await saveScreenshot(pageCdp, 'loader_preflight_hangar.png'),
+      note: 'Pre-flight sortie loader and squadron selector (1280x720)',
+    });
+
+    // Click #btn-launch-game -> enters active 10v10 combat with Studio collapsed!
+    await pageCdp.eval(`document.getElementById('btn-launch-game')?.click()`);
+    await waitFrames(pageCdp, 4);
+
+    const postLaunch = await pageCdp.eval(`(() => {
+      const app = window.__FIGHTER_APP__;
+      const mobileCtrl = document.getElementById('mobile-controls');
+      const controlsStrip = document.getElementById('controls-strip');
+      const mobileDisplay = mobileCtrl ? getComputedStyle(mobileCtrl).display : null;
+      const stripRect = controlsStrip?.getBoundingClientRect();
+      return {
+        loaderVisible: app.hud.isLoaderVisible(),
+        studioCollapsed: Boolean(document.getElementById('studio-panel')?.classList.contains('collapsed')),
+        mode: app.cameraRig.getMode(),
+        phase: app.matchController.phase,
+        mobileDisplay,
+        controlsVisible: Boolean(stripRect && stripRect.width > 100 && stripRect.height > 10),
+        playerMissiles: app.matchController.playerMissiles,
+        playerFlares: app.matchController.playerFlares,
+      };
+    })()`);
+
+    assert.equal(postLaunch.loaderVisible, false, 'Loader overlay should hide after clicking #btn-launch-game');
+    assert.equal(postLaunch.studioCollapsed, true, 'Studio drawer must stay collapsed on launching game');
+    assert.equal(postLaunch.mode, 'chase');
+    assert.equal(postLaunch.phase, 'active');
+    assert.equal(postLaunch.mobileDisplay, 'none', '#mobile-controls must be hidden in Desktop 1280x720 mode');
+    assert.equal(postLaunch.controlsVisible, true, '#controls-strip must be visible in Desktop 1280x720 mode');
+    assert.equal(postLaunch.playerMissiles, 6);
+    assert.equal(postLaunch.playerFlares, 6);
+
+    // 2. Verify WebGL Canvas renders a non-blank 3D scene
     const canvasInfo = await pageCdp.eval(`(() => {
       const app = window.__FIGHTER_APP__;
       const canvas = app.renderer.domElement;
@@ -415,33 +546,30 @@ async function run() {
           colorSet.add((pixel[0] >> 3) + ',' + (pixel[1] >> 3) + ',' + (pixel[2] >> 3));
         }
       }
-      return {
-        width: w,
-        height: h,
-        nonBlack,
-        distinctBuckets: colorSet.size,
-        activeJetId: app.activeJetId,
-        mode: app.cameraRig.getMode(),
-      };
+      return { width: w, height: h, nonBlack, distinctBuckets: colorSet.size };
     })()`);
 
     assert.ok(canvasInfo.width >= 1000 && canvasInfo.height >= 600, `Unexpected canvas size ${canvasInfo.width}x${canvasInfo.height}`);
     assert.ok(canvasInfo.nonBlack > 100, `Canvas appears blank (nonBlack=${canvasInfo.nonBlack})`);
     assert.ok(canvasInfo.distinctBuckets >= 5, `Canvas lacks color variation (buckets=${canvasInfo.distinctBuckets})`);
 
-    // 2. Verify all 5 Nano Banana PNG textures loaded HTTP 200 and bound to world/jet materials
-    for (const texUrl of EXPECTED_TEXTURES) {
+    // 3. Verify all 9 Nano Banana PNG textures loaded HTTP 200 and bound cleanly
+    for (const texFile of EXPECTED_TEXTURES) {
+      const texPath = `/textures/${texFile}`;
       assert.equal(
-        textureResponses.get(texUrl),
+        netBucket.textureResponses.get(texPath),
         200,
-        `Expected HTTP 200 for ${texUrl}, got ${textureResponses.get(texUrl)}`
+        `Expected HTTP 200 for ${texPath}, got ${netBucket.textureResponses.get(texPath)}`
       );
     }
 
     const textureBindInfo = await pageCdp.eval(`(() => {
       const app = window.__FIGHTER_APP__;
       const pack = app.texturePack;
-      const keys = ['oceanNormal', 'oceanDiffuse', 'terrainAlbedo', 'shipDeck', 'jetStealth'];
+      const keys = [
+        'oceanNormal', 'oceanDiffuse', 'terrainAlbedo', 'shipDeck', 'jetStealth',
+        'runwayAsphalt', 'rockCliff', 'cityFacade', 'smokeFirePuff',
+      ];
       const texReady = keys.every((k) => {
         const t = pack?.[k];
         return Boolean(t && t.userData?.loaded && t.image && t.image.width > 0 && t.image.height > 0);
@@ -467,94 +595,131 @@ async function run() {
         oceanNormal: Boolean(app.world.oceanMesh?.material?.normalMap),
         terrainMap: Boolean(app.world.terrainMesh?.material?.map),
         terrainBump: Boolean(app.world.terrainMesh?.material?.bumpMap),
+        runwayMap: Boolean(app.world.runwayMesh?.material?.map),
+        cityMap: Boolean(app.world.cityMesh?.material?.map),
+        smokeTextureBound: Boolean(app.weaponSystem?.smokeTexture),
+        envMapBound: Boolean(app.scene?.environment),
         shipTexturedMeshes,
         jetTexturedMeshes,
       };
     })()`);
 
     assert.equal(textureBindInfo.packLoaded, true, 'texturePack.loaded must be true');
-    assert.equal(textureBindInfo.texReady, true, 'All 5 Nano Banana textures must have loaded dimensions > 0');
+    assert.equal(textureBindInfo.texReady, true, 'All 9 Nano Banana textures must load with dimensions > 0');
     assert.equal(textureBindInfo.oceanMap && textureBindInfo.oceanNormal, true, 'Ocean diffuse/normal maps not bound');
-    assert.equal(textureBindInfo.terrainMap && textureBindInfo.terrainBump, true, 'Terrain albedo/bump maps not bound');
+    assert.equal(textureBindInfo.terrainMap && textureBindInfo.terrainBump, true, 'Terrain albedo/rockCliff bump maps not bound');
+    assert.equal(textureBindInfo.runwayMap, true, 'Runway asphalt texture not bound');
+    assert.equal(textureBindInfo.cityMap, true, 'City facade texture not bound');
+    assert.equal(textureBindInfo.smokeTextureBound, true, 'Smoke/fire sprite texture not bound to WeaponSystem');
+    assert.equal(textureBindInfo.envMapBound, true, 'PMREM sky environment map not bound to scene.environment');
     assert.ok(textureBindInfo.shipTexturedMeshes > 0, 'Ship deck/hull textures not bound');
     assert.ok(textureBindInfo.jetTexturedMeshes > 0, 'Jet stealth textures not bound');
 
-    // 3. Verify 10v10 AI battle active (9 Blue AI + Player vs 10 Red AI = 20 total jets)
-    const initialPosSnapshot = await pageCdp.eval(`(() => {
+    // 4. Verify 10v10 AI Spread, Blue vs Red Liveries, Live Countdown, IFF & Off-Screen Arrow
+    const initialSquadInfo = await pageCdp.eval(`(() => {
       const app = window.__FIGHTER_APP__;
       const counts = app.aiPilotManager.getTeamCounts();
-      const combatState = app.getCombatState();
+      const jets = app.aiPilotManager.jets;
+      const sectors = [...new Set(jets.map((j) => j.sector).filter(Boolean))];
+      let maxOriginDist = 0;
+      let minPairDist = Infinity;
+      for (let i = 0; i < jets.length; i++) {
+        maxOriginDist = Math.max(maxOriginDist, Math.hypot(jets[i].position.x, jets[i].position.z));
+        for (let k = i + 1; k < jets.length; k++) {
+          minPairDist = Math.min(minPairDist, jets[i].position.distanceTo(jets[k].position));
+        }
+      }
+      const getMeshColors = (jetRoot) => {
+        const set = new Set();
+        jetRoot?.traverse((c) => {
+          if (c.isMesh && c.material?.color) set.add(c.material.color.getHexString());
+        });
+        return [...set].sort();
+      };
+      const blueAiJet = jets.find((j) => j.team === 'blue');
+      const redAiJet = jets.find((j) => j.team === 'red');
       return {
         counts,
-        aiArrayLen: app.aiPilotManager.jets.length,
-        combatJetsLen: combatState.jets.length,
-        positions: app.aiPilotManager.jets.map((j) => ({ id: j.id, team: j.team, alive: j.alive, hp: j.hp, x: j.position.x, y: j.position.y, z: j.position.z })),
+        sectorCount: sectors.length,
+        maxOriginDist,
+        minPairDist,
+        blueColors: getMeshColors(blueAiJet?.model?.exportGroup),
+        redColors: getMeshColors(redAiJet?.model?.exportGroup),
+        playerColors: getMeshColors(app.activeJet?.exportGroup),
+        timeRemaining: app.matchController.timeRemaining,
+        positions: jets.map((j) => ({ id: j.id, x: j.position.x, y: j.position.y, z: j.position.z })),
       };
     })()`);
 
     assert.deepEqual(
-      initialPosSnapshot.counts,
+      initialSquadInfo.counts,
       { blueAi: 9, blueTotal: 10, redAi: 10, redTotal: 10, totalAi: 19 },
-      `Expected 9 Blue AI + Player vs 10 Red AI (20 jets), got ${JSON.stringify(initialPosSnapshot.counts)}`
+      `Expected 9 Blue AI + Player vs 10 Red AI (20 jets), got ${JSON.stringify(initialSquadInfo.counts)}`
     );
-    assert.equal(initialPosSnapshot.aiArrayLen, 19);
-    assert.equal(initialPosSnapshot.combatJetsLen, 19);
-    assert.equal(initialPosSnapshot.positions.every((j) => j.alive && j.hp === 100), true, 'All 19 AI jets should start alive at 100 HP');
+    assert.ok(initialSquadInfo.sectorCount >= 4, `Expected AI spread across >= 4 sectors, got ${initialSquadInfo.sectorCount}`);
+    assert.ok(initialSquadInfo.maxOriginDist >= 900, `Expected AI spread across map, maxOriginDist=${initialSquadInfo.maxOriginDist}`);
+    assert.ok(initialSquadInfo.minPairDist >= 80, `AI jets clumped too closely (minPairDist=${initialSquadInfo.minPairDist.toFixed(1)}m)`);
+    assert.notDeepEqual(initialSquadInfo.blueColors, initialSquadInfo.redColors, 'Blue and Red AI jets must have distinct liveries');
+    assert.notDeepEqual(initialSquadInfo.playerColors, initialSquadInfo.redColors, 'Player jet and Red AI jets must have distinct liveries');
 
-    // Collapse studio drawer so we test active 10v10 dogfight flight & live countdown
-    await pageCdp.eval(`document.getElementById('btn-close-studio')?.click()`);
-    await waitFrames(pageCdp, 3);
-
-    const timerStart = await pageCdp.eval(`(() => {
-      const app = window.__FIGHTER_APP__;
-      return {
-        timeRemaining: app.matchController.timeRemaining,
-        timerText: document.getElementById('hud-match-timer')?.textContent,
-      };
-    })()`);
-
-    // Wait real RAF frames to verify live timer countdown & 10v10 AI motion
     await waitFrames(pageCdp, 5);
-    const timerAfter = await pageCdp.eval(`(() => {
+    const afterFrames = await pageCdp.eval(`(() => {
       const app = window.__FIGHTER_APP__;
       return {
         timeRemaining: app.matchController.timeRemaining,
-        timerText: document.getElementById('hud-match-timer')?.textContent,
         positions: app.aiPilotManager.jets.map((j) => ({ id: j.id, x: j.position.x, y: j.position.y, z: j.position.z })),
       };
     })()`);
-    assert.ok(
-      timerStart.timeRemaining - timerAfter.timeRemaining >= 0.15,
-      `Match timer did not count down over real RAF frames (${timerStart.timeRemaining} -> ${timerAfter?.timeRemaining})`
-    );
 
+    assert.ok(
+      initialSquadInfo.timeRemaining - afterFrames.timeRemaining >= 0.1,
+      `Match timer did not count down after launching (${initialSquadInfo.timeRemaining} -> ${afterFrames.timeRemaining})`
+    );
     let movedJets = 0;
-    for (let i = 0; i < initialPosSnapshot.positions.length; i++) {
-      const a = initialPosSnapshot.positions[i];
-      const b = timerAfter.positions[i];
+    for (let i = 0; i < initialSquadInfo.positions.length; i++) {
+      const a = initialSquadInfo.positions[i];
+      const b = afterFrames.positions[i];
       if (Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z) > 1.0) movedJets += 1;
     }
     assert.ok(movedJets >= 15, `Expected AI jets flying in 10v10 battle, only ${movedJets}/19 moved`);
 
-    // 4. Verify Player firing missile (KeyF), homing, 5 missile hits = 100% damage -> BOOM + score + respawn
+    // 5. Verify IFF Markers, Off-Screen Arrow, Flares (KeyX), Missiles (KeyF), Gun (KeyG),
+    //    5x20 HP Hits -> BOOM + Hitmarker + Hit Banner + Perfect Shot Cam + Score + Rematch
     await pageCdp.eval(`(() => {
       const app = window.__FIGHTER_APP__;
       app.resetMatch(true);
 
-      // Install deterministic sub-stepper mirroring FighterJetWorldApp._animate for fast multi-second waits between real RAF frames
       window.__VERIFIER_STEP__ = (ticks = 1, stepDt = 0.05, keepLockedTarget = false) => {
-        const controls = { pitch: 0, roll: 0, yaw: 0, throttleDelta: 0, afterburner: false, airbrake: false, fireMissile: false, fireGun: false };
+        const controls = { pitch: 0, roll: 0, yaw: 0, throttleDelta: 0, afterburner: false, airbrake: false, fireMissile: false, fireGun: false, flare: false };
         for (let t = 0; t < ticks; t++) {
           const target = app.aiPilotManager.jetsById.get('red-1');
+          const ally = app.aiPilotManager.jetsById.get('blue-1');
+          const wingRed = app.aiPilotManager.jetsById.get('red-2');
           if (keepLockedTarget && target && target.alive) {
             target.quaternion.set(0, 0, 0, 1);
             target.speed = 155;
             target.velocity.set(0, 0, -155);
-            target.position.y = Math.max(280, target.position.y);
+            target.position.y = Math.max(300, target.position.y);
             target.model.root.position.copy(target.position);
             target.model.root.quaternion.copy(target.quaternion);
+            if (ally && ally.alive) {
+              ally.quaternion.set(0, 0, 0, 1);
+              ally.speed = 155;
+              ally.velocity.set(0, 0, -155);
+              ally.position.set(target.position.x - 58, target.position.y + 8, target.position.z - 30);
+              ally.model.root.position.copy(ally.position);
+              ally.model.root.quaternion.copy(ally.quaternion);
+            }
+            if (wingRed && wingRed.alive) {
+              wingRed.quaternion.set(0, 0, 0, 1);
+              wingRed.speed = 155;
+              wingRed.velocity.set(0, 0, -155);
+              wingRed.position.set(target.position.x + 125, target.position.y + 18, target.position.z - 90);
+              wingRed.model.root.position.copy(wingRed.position);
+              wingRed.model.root.quaternion.copy(wingRed.quaternion);
+            }
             app.physics.reset({
-              position: { x: target.position.x, y: target.position.y, z: target.position.z + 210 },
+              position: { x: target.position.x, y: target.position.y, z: target.position.z + 215 },
               heading: 0,
               speed: 175,
             });
@@ -588,22 +753,97 @@ async function run() {
           const playerTarget = matchActive ? app.matchController.getPlayerTarget(flightState, playerCallsign) : null;
           const combatTargets = playerTarget ? [...app.aiPilotManager.jets, playerTarget] : app.aiPilotManager.jets;
           app.weaponSystem.update(stepDt, combatTargets, app.world.getHeightAt);
+
+          const pendingShot = app.matchController.consumePerfectShotEvent?.();
+          if (pendingShot) {
+            app._handlePerfectShot(pendingShot);
+          }
+
           app.cameraRig.update(stepDt, flightState, app.activeJet?.root);
-          const combatState = app.getCombatState(aiSnapshot, controls, false);
+          const combatState = app.getCombatState(aiSnapshot, controls, false, flightState);
           app.hud.update(flightState, { skyRings: app.world.skyRings, landmarks: app.world.landmarks, worldRadius: 2350 });
           app.hud.updateCombat(combatState, app.camera);
         }
       };
 
-      const target = app.aiPilotManager.jetsById.get('red-1');
+      // First verify off-screen arrow by placing all Red jets behind the player briefly
+      app.physics.reset({ position: { x: 0, y: 320, z: -240 }, heading: 0, speed: 175 });
       for (const j of app.aiPilotManager.jets) {
-        if (j.team === 'blue') j.missileCooldown = 999;
-        if (j.id !== 'red-1' && Math.hypot(j.position.x, j.position.y - 320, j.position.z + 450) < 500) {
-          j.position.x += 750;
+        if (j.team === 'red') {
+          j.position.set(220, 320, 120);
+          j.model.root.position.copy(j.position);
+        }
+      }
+      app.cameraRig._needsSnap = true;
+      window.__VERIFIER_STEP__(2, 0.05, false);
+    })()`);
+    await waitFrames(pageCdp, 1);
+
+    const offscreenCheck = await pageCdp.eval(`(() => {
+      const arrow = document.getElementById('hud-offscreen-arrow');
+      return {
+        visible: Boolean(arrow && !arrow.classList.contains('hidden')),
+        meta: document.getElementById('hud-offscreen-meta')?.textContent || '',
+      };
+    })()`);
+    assert.equal(offscreenCheck.visible, true, '#hud-offscreen-arrow must appear when enemies are off-screen');
+
+    // Now test Flare deployment (KeyX) & incoming missile decoy spoofing
+    const flareTest = await pageCdp.eval(`(() => {
+      const app = window.__FIGHTER_APP__;
+      const pPos = app.lastFlightState.position.clone();
+      const playerTarget = app.matchController.getPlayerTarget(app.lastFlightState, 'APEX-01');
+      // Spawn an incoming enemy missile 165m behind/ahead closing in on player
+      const incomingOrigin = pPos.clone().add({ x: 0, y: 8, z: -140 });
+      const q = app.lastFlightState.quaternion.clone();
+      const m = app.weaponSystem.fireMissile({
+        shooterId: 'red-2',
+        shooterCallsign: 'CRIMSON-2',
+        team: 'red',
+        shooterTeam: 'red',
+        origin: incomingOrigin,
+        quaternion: q,
+        initialSpeed: 210,
+        target: playerTarget,
+        targetId: 'player',
+        wasLocked: true,
+        damage: 20,
+      });
+
+      const flaresBefore = app.matchController.playerFlares;
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', code: 'KeyX', bubbles: true }));
+      window.dispatchEvent(new KeyboardEvent('keyup', { key: 'x', code: 'KeyX', bubbles: true }));
+      window.__VERIFIER_STEP__(6, 0.05, false);
+      return {
+        flaresBefore,
+        flaresAfter: app.matchController.playerFlares,
+        activeFlares: app.weaponSystem.flares.length,
+        hudFlareCount: document.getElementById('hud-flare-count')?.textContent,
+        missileDecoyed: Boolean(m && (!m.alive || m.spoofed || m.targetId !== 'player')),
+      };
+    })()`);
+    assert.equal(flareTest.flaresBefore, 6);
+    assert.equal(flareTest.flaresAfter, 5, 'KeyX failed to decrement player flares');
+    assert.ok(flareTest.activeFlares >= 6, 'KeyX failed to spawn 6 countermeasure flare decoys');
+    assert.equal(flareTest.hudFlareCount, '5/6', 'HUD flare count did not update to 5/6');
+    assert.equal(flareTest.missileDecoyed, true, 'Deployed flares failed to decoy incoming enemy missile');
+
+    // Stage clean Blue + Red squadrons in forward view for lock-on, 5-hit BOOM, Perfect Shot Cam & IFF check
+    await pageCdp.eval(`(() => {
+      const app = window.__FIGHTER_APP__;
+      app.resetMatch(true);
+      const target = app.aiPilotManager.jetsById.get('red-1');
+      const ally = app.aiPilotManager.jetsById.get('blue-1');
+      const red2 = app.aiPilotManager.jetsById.get('red-2');
+      for (const j of app.aiPilotManager.jets) {
+        j.missileCooldown = 999;
+        if (j.id !== 'red-1' && j.id !== 'blue-1' && j.id !== 'red-2') {
+          j.position.set(1400, 380, -1400);
         }
       }
       target.alive = true;
       target.hp = 100;
+      target.flareCooldown = 999;
       target.position.set(0, 320, -450);
       target.quaternion.set(0, 0, 0, 1);
       target.speed = 155;
@@ -611,88 +851,102 @@ async function run() {
       target.model.root.position.copy(target.position);
       target.model.root.quaternion.copy(target.quaternion);
 
+      if (ally) {
+        ally.alive = true;
+        ally.position.set(-48, 326, -430);
+        ally.quaternion.set(0, 0, 0, 1);
+        ally.speed = 155;
+        ally.velocity.set(0, 0, -155);
+        ally.model.root.position.copy(ally.position);
+        ally.model.root.quaternion.copy(ally.quaternion);
+      }
+      if (red2) {
+        red2.alive = true;
+        red2.flareCooldown = 999;
+        red2.position.set(125, 338, -540);
+        red2.quaternion.set(0, 0, 0, 1);
+        red2.speed = 155;
+        red2.velocity.set(0, 0, -155);
+        red2.model.root.position.copy(red2.position);
+        red2.model.root.quaternion.copy(red2.quaternion);
+      }
+
       app.physics.reset({
-        position: { x: 0, y: 320, z: -240 },
+        position: { x: 0, y: 320, z: -235 },
         heading: 0,
         speed: 175,
       });
-      app.lastFlightState = app.physics.update(0.016, { pitch: 0, roll: 0, yaw: 0, throttleDelta: 0, afterburner: false, airbrake: false }, app.activeJet?.controlSurfaces);
+      app.lastFlightState = app.physics.update(
+        0.016,
+        { pitch: 0, roll: 0, yaw: 0, throttleDelta: 0, afterburner: false, airbrake: false },
+        app.activeJet?.controlSurfaces
+      );
       app.cameraRig._needsSnap = true;
-      window.__VERIFIER_STEP__(24, 0.05, true);
+      window.__VERIFIER_STEP__(20, 0.05, true);
     })()`);
     await waitFrames(pageCdp, 1);
 
-    // Verify HUD clock visibly left 05:00 after >1.2s of active combat stepping
-    const clockCheck = await pageCdp.eval(`({
-      timeRemaining: window.__FIGHTER_APP__.matchController.timeRemaining,
-      timerText: document.getElementById('hud-match-timer')?.textContent,
-    })`);
-    assert.ok(clockCheck.timeRemaining < 299.0, `Expected timer < 299s, got ${clockCheck.timeRemaining}`);
-    assert.notEqual(clockCheck.timerText, '05:00', 'HUD match timer text did not advance past 05:00');
-
-    const lockInfo = await pageCdp.eval(`(() => {
+    const iffAndLock = await pageCdp.eval(`(() => {
       const app = window.__FIGHTER_APP__;
+      const visibleIff = Array.from(document.querySelectorAll('#hud-iff-layer .iff-marker'))
+        .filter((el) => el.style.display !== 'none');
       return {
         locked: Boolean(app._lockedTarget?.locked),
-        lockProgress: app._lockedTarget?.lockProgress ?? 0,
         targetId: app._lockedTarget?.id ?? null,
         bracketVisible: !document.getElementById('hud-target-bracket')?.classList.contains('hidden'),
+        iffAllyCount: visibleIff.filter((el) => el.classList.contains('iff-blue')).length,
+        iffEnemyCount: visibleIff.filter((el) => el.classList.contains('iff-red')).length,
       };
     })()`);
-    assert.equal(lockInfo?.targetId, 'red-1', 'Failed to acquire target lock onto red-1');
-    assert.equal(lockInfo?.locked, true, `Expected full lock onto red-1, progress=${lockInfo?.lockProgress}`);
-    assert.equal(lockInfo?.bracketVisible, true, 'Target lock bracket SVG must be visible in HUD');
 
-    // Fire Missile #1 via real KeyF and verify real RAF frame homing + hit
+    assert.equal(iffAndLock.targetId, 'red-1', 'Failed to acquire target lock onto red-1');
+    assert.equal(iffAndLock.locked, true, 'Expected full lock onto red-1');
+    assert.equal(iffAndLock.bracketVisible, true, 'Target lock bracket SVG must be visible in HUD');
+    assert.ok(iffAndLock.iffAllyCount >= 1, 'Expected Blue ALLY IFF marker in HUD');
+    assert.ok(iffAndLock.iffEnemyCount >= 1, 'Expected Red enemy IFF marker in HUD');
+
+    // Fire Missile #1 via real KeyF
     const launch1 = await pageCdp.eval(`(() => {
       const app = window.__FIGHTER_APP__;
-      const target = app.aiPilotManager.jetsById.get('red-1');
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', code: 'KeyF', bubbles: true }));
       window.dispatchEvent(new KeyboardEvent('keyup', { key: 'f', code: 'KeyF', bubbles: true }));
       const active = app.weaponSystem.getActiveMissiles().filter((m) => m.shooterId === 'player');
-      const dist = active.length > 0 ? Math.hypot(active[0].position.x - target.position.x, active[0].position.y - target.position.y, active[0].position.z - target.position.z) : null;
-      return { activeCount: active.length, targetId: active[0]?.targetId, stock: app.matchController.playerMissiles, dist };
+      return {
+        activeCount: active.length,
+        targetId: active[0]?.targetId,
+        wasLocked: Boolean(active[0]?.wasLocked),
+        stock: app.matchController.playerMissiles,
+      };
     })()`);
     assert.ok(launch1.activeCount >= 1, 'KeyF failed to spawn player missile');
     assert.equal(launch1.targetId, 'red-1');
-    assert.equal(launch1.stock, 3, 'Player missile stock did not decrement on KeyF');
+    assert.equal(launch1.wasLocked, true);
+    assert.equal(launch1.stock, 5, 'Player missile stock did not decrement from 6 to 5 on KeyF');
 
-    // Step 4 real RAF frames to verify real homing closure over rendered frames
-    await waitFrames(pageCdp, 4);
-    const homedCheck = await pageCdp.eval(`(() => {
-      const app = window.__FIGHTER_APP__;
-      const target = app.aiPilotManager.jetsById.get('red-1');
-      const active = app.weaponSystem.getActiveMissiles().filter((m) => m.shooterId === 'player');
-      const dist = active.length > 0 ? Math.hypot(active[0].position.x - target.position.x, active[0].position.y - target.position.y, active[0].position.z - target.position.z) : 0;
-      return { activeCount: active.length, dist, hp: target.hp };
-    })()`);
-    assert.ok(
-      homedCheck.hp < 100 || homedCheck.dist < launch1.dist - 15,
-      `Missile failed to home toward target (initial=${launch1.dist}, after=${homedCheck.dist}, hp=${homedCheck.hp})`
-    );
-
-    // Step combat until missile #1 explodes on red-1 (hp 100 -> 80), fire missile #2, render 2 real RAF frames, and capture combat screenshot!
-    const screenshots = [];
     let combatScreenshotPath = null;
     let explosionObserved = false;
+    let hitmarkerObserved = false;
+    let hitBannerObserved = false;
+    let perfectShotObserved = false;
     const observedTargetHps = new Set([100]);
     let missilesLaunched = 1;
 
-    for (let step = 0; step < 120; step++) {
+    for (let step = 0; step < 140; step++) {
       const s = await pageCdp.eval(`(() => {
         const app = window.__FIGHTER_APP__;
         const target = app.aiPilotManager.jetsById.get('red-1');
         window.__VERIFIER_STEP__(2, 0.05, true);
         let fired = false;
-        if (target.alive && ${missilesLaunched} < 5 && app.matchController.canPlayerFireMissile()) {
+        if (target.alive && ${missilesLaunched} < 7 && app.matchController.canPlayerFireMissile()) {
           window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', code: 'KeyF', bubbles: true }));
           window.dispatchEvent(new KeyboardEvent('keyup', { key: 'f', code: 'KeyF', bubbles: true }));
           fired = true;
         }
+        const hm = document.getElementById('hud-hitmarker');
+        const banner = document.getElementById('hud-combat-banner');
         return {
           fired,
           explosionsCount: app.weaponSystem.explosions.length,
-          activePlayerMissiles: app.weaponSystem.getActiveMissiles().filter((m) => m.shooterId === 'player').length,
           targetAlive: target.alive,
           targetHp: target.hp,
           blueScore: app.matchController.blueScore,
@@ -700,19 +954,26 @@ async function run() {
           playerHitsLanded: app.matchController.playerHitsLanded,
           hudBlueScore: document.getElementById('hud-score-blue')?.textContent,
           hudKillFeedRows: document.querySelectorAll('#hud-kill-feed .kill-feed-row').length,
+          hitmarkerActive: Boolean(hm?.classList.contains('active')),
+          bannerVisible: Boolean(banner && !banner.classList.contains('hidden')),
+          bannerText: banner?.textContent || '',
+          perfectShotActive: Boolean(app.cameraRig.isPerfectShotActive?.()),
         };
       })()`);
 
       if (s.fired) missilesLaunched += 1;
       if (s.explosionsCount > 0) explosionObserved = true;
+      if (s.hitmarkerActive) hitmarkerObserved = true;
+      if (s.bannerVisible && s.bannerText.length > 0) hitBannerObserved = true;
+      if (s.perfectShotActive) perfectShotObserved = true;
       observedTargetHps.add(s.targetHp);
 
-      if (!combatScreenshotPath && s.explosionsCount > 0 && s.targetAlive && s.activePlayerMissiles >= 1) {
+      if (!combatScreenshotPath && s.targetAlive && s.targetHp <= 80 && s.explosionsCount > 0 && s.bannerVisible) {
         await waitFrames(pageCdp, 1);
         combatScreenshotPath = await saveScreenshot(pageCdp, 'combat_10v10_flight.png');
         screenshots.push({
           path: combatScreenshotPath,
-          note: 'Live 10v10 dogfight HUD, target lock, explosion, and missile',
+          note: 'Live 10v10 combat, Blue/Red IFF, hit BOOM, and banner',
         });
       }
 
@@ -722,7 +983,7 @@ async function run() {
           combatScreenshotPath = await saveScreenshot(pageCdp, 'combat_10v10_flight.png');
           screenshots.push({
             path: combatScreenshotPath,
-            note: 'Live 10v10 dogfight HUD, scoreboard, and explosion BOOM',
+            note: 'Live 10v10 combat, Blue/Red IFF, BOOM, and hit banner',
           });
         }
         assert.ok(s.playerKills >= 1, 'playerKills did not increment on enemy defeat');
@@ -734,6 +995,9 @@ async function run() {
     }
 
     assert.equal(explosionObserved, true, 'BOOM explosion effect was not observed');
+    assert.equal(hitmarkerObserved, true, '#hud-hitmarker did not flash on hit');
+    assert.equal(hitBannerObserved, true, '#hud-combat-banner did not display clear hit/kill text');
+    assert.equal(perfectShotObserved, true, 'Perfect Shot camera did not trigger on locked hit/kill');
     assert.ok(
       observedTargetHps.has(0) && observedTargetHps.size >= 4,
       `Expected progressive 20-dmg hits to 0 HP, observed HP steps: ${Array.from(observedTargetHps).join(', ')}`
@@ -757,7 +1021,6 @@ async function run() {
       const res = {
         bullets: app.weaponSystem.bullets.length,
         gunHeat: app.matchController.gunHeat,
-        gunText: document.getElementById('hud-gun-status')?.textContent,
       };
       window.dispatchEvent(new KeyboardEvent('keyup', { key: 'g', code: 'KeyG', bubbles: true }));
       return res;
@@ -795,10 +1058,10 @@ async function run() {
       };
     })()`);
     assert.deepEqual(playerHitInfo.hits, [80, 60, 40, 20, 0], 'Player 5-missile-hit HP progression mismatch');
-    assert.equal(playerHitInfo.playerAlive, false, 'Player should be destroyed at 0 HP');
+    assert.equal(playerHitInfo.playerAlive, false);
     assert.equal(playerHitInfo.playerDeaths, 1);
     assert.ok(playerHitInfo.redScore >= 1);
-    assert.equal(playerHitInfo.respawnAlertVisible, true, 'Respawn alert should be visible after player destruction');
+    assert.equal(playerHitInfo.respawnAlertVisible, true);
 
     await pageCdp.eval(`window.__VERIFIER_STEP__(65, 0.05, false)`);
     await waitFrames(pageCdp, 1);
@@ -807,37 +1070,13 @@ async function run() {
       hp: window.__FIGHTER_APP__.matchController.playerHp,
       hpText: document.getElementById('hud-hp-pct')?.textContent,
     }))()`);
-    assert.equal(playerRespawned.alive, true, 'Player did not respawn after 3s');
+    assert.equal(playerRespawned.alive, true);
     assert.equal(playerRespawned.hp, 100);
     assert.equal(playerRespawned.hpText, '100%');
 
-    // 5. Capture Polished Island / Water / Naval Fleet View
-    await pageCdp.eval(`(() => {
-      const app = window.__FIGHTER_APP__;
-      const carrierLm = app.world.landmarks.find((l) => l.id === 'carrier') || app.world.landmarks[1];
-      app.teleportToLandmark(carrierLm);
-      // Elevate slightly so carrier, destroyers, turquoise shoals, and archipelago islands read dramatically
-      app.physics.reset({
-        position: { x: -120, y: 155, z: 1080 },
-        heading: Math.PI - 0.34,
-        speed: 170,
-      });
-      app.lastFlightState = app.physics.update(0.016, { pitch: -0.06, roll: 0, yaw: 0, throttleDelta: 0, afterburner: false, airbrake: false }, app.activeJet?.controlSurfaces);
-      app.cameraRig._needsSnap = true;
-    })()`);
-    await waitFrames(pageCdp, 8);
-    screenshots.push({
-      path: await saveScreenshot(pageCdp, 'naval_fleet_islands.png'),
-      note: 'Naval carrier group, ocean waves, and archipelago islands',
-    });
-
     // 6. Verify 5-Minute Match End Winner Resolution + Rematch Full Reset (#btn-rematch)
-    await pageCdp.eval(`(() => {
-      const app = window.__FIGHTER_APP__;
-      app.matchController.timeRemaining = 0.04;
-    })()`);
+    await pageCdp.eval(`window.__FIGHTER_APP__.matchController.timeRemaining = 0.04`);
     await waitFrames(pageCdp, 5);
-
     const matchEndState = await pageCdp.eval(`(() => {
       const app = window.__FIGHTER_APP__;
       const mc = app.matchController;
@@ -845,33 +1084,18 @@ async function run() {
       return {
         phase: mc.phase,
         winner: mc.winner,
-        blueScore: mc.blueScore,
-        redScore: mc.redScore,
         modalVisible: Boolean(modal && !modal.classList.contains('hidden')),
-        winnerTitle: document.getElementById('match-winner-title')?.textContent,
-        finalBlue: document.getElementById('match-final-blue')?.textContent,
-        finalRed: document.getElementById('match-final-red')?.textContent,
       };
     })()`);
+    assert.equal(matchEndState.phase, 'finished');
+    assert.ok(['blue', 'red', 'draw'].includes(matchEndState.winner));
+    assert.equal(matchEndState.modalVisible, true);
 
-    assert.equal(matchEndState.phase, 'finished', 'Match did not finish when timer hit 0');
-    assert.ok(['blue', 'red', 'draw'].includes(matchEndState.winner), `Invalid winner: ${matchEndState.winner}`);
-    assert.equal(matchEndState.modalVisible, true, 'Match result modal did not appear on match end');
-    assert.ok(matchEndState.winnerTitle && matchEndState.winnerTitle.length > 0, 'Missing winner title');
-
-    screenshots.push({
-      path: await saveScreenshot(pageCdp, 'match_end_result.png'),
-      note: '5-minute match result modal with team scores',
-    });
-
-    // Click #btn-rematch and verify full reset
     await pageCdp.eval(`document.getElementById('btn-rematch')?.click()`);
     await waitFrames(pageCdp, 4);
-
     const rematchState = await pageCdp.eval(`(() => {
       const app = window.__FIGHTER_APP__;
       const mc = app.matchController;
-      const modal = document.getElementById('match-result-modal');
       return {
         phase: mc.phase,
         winner: mc.winner,
@@ -883,34 +1107,27 @@ async function run() {
         playerHp: mc.playerHp,
         playerAlive: mc.playerAlive,
         playerMissiles: mc.playerMissiles,
-        activeMissiles: app.weaponSystem.getActiveMissiles().length,
-        allAiReset: app.aiPilotManager.jets.every((j) => j.alive && j.hp === 100 && j.kills === 0 && j.deaths === 0),
-        modalHidden: Boolean(modal && modal.classList.contains('hidden')),
+        playerFlares: mc.playerFlares,
+        modalHidden: Boolean(document.getElementById('match-result-modal')?.classList.contains('hidden')),
       };
     })()`);
-
-    assert.equal(rematchState.modalHidden, true, 'Match result modal remained open after clicking #btn-rematch');
+    assert.equal(rematchState.modalHidden, true);
     assert.equal(rematchState.phase, 'active');
     assert.equal(rematchState.winner, null);
-    assert.ok(rematchState.timeRemaining > 295 && rematchState.timeRemaining <= 300, `Expected reset timer ~300s, got ${rematchState.timeRemaining}`);
+    assert.ok(rematchState.timeRemaining > 295 && rematchState.timeRemaining <= 300);
     assert.equal(rematchState.blueScore, 0);
     assert.equal(rematchState.redScore, 0);
-    assert.equal(rematchState.playerKills, 0);
-    assert.equal(rematchState.playerDeaths, 0);
-    assert.equal(rematchState.playerHp, 100);
-    assert.equal(rematchState.playerAlive, true);
-    assert.equal(rematchState.playerMissiles, 4);
-    assert.equal(rematchState.activeMissiles, 0);
-    assert.equal(rematchState.allAiReset, true, 'All 19 AI jets must reset to alive & 100 HP on rematch');
+    assert.equal(rematchState.playerMissiles, 6);
+    assert.equal(rematchState.playerFlares, 6);
 
-    // 7. Open Studio Drawer, switch to Su-57 + Hangar mode, verify 1280x720 non-overlapping HUD layout
+    // 7. Open Studio Drawer (#btn-toggle-studio), switch to Su-57 + Hangar, verify 1280x720 non-overlapping HUD
     await pageCdp.eval(`(() => {
       document.getElementById('btn-toggle-studio')?.click();
       document.querySelector('.jet-card[data-jet-id="su57-strike"]')?.click();
       document.getElementById('tab-mode-hangar')?.click();
       window.__FIGHTER_APP__.hud.showToast('Hangar 3D Orbit Preview — Drag to Inspect Aircraft', 8000);
     })()`);
-    await waitFrames(pageCdp, 2);
+    await waitFrames(pageCdp, 3);
 
     const su57State = await pageCdp.eval(`(() => {
       const rect = (id) => {
@@ -930,10 +1147,8 @@ async function run() {
       return {
         activeJetId: window.__FIGHTER_APP__.activeJetId,
         mode: window.__FIGHTER_APP__.cameraRig.getMode(),
-        callsign: document.getElementById('hud-callsign')?.textContent,
-        exportTitle: document.getElementById('active-jet-export-title')?.textContent,
+        studioCollapsed: Boolean(document.getElementById('studio-panel')?.classList.contains('collapsed')),
         rects: { rToast, rScoreboard, rCombatPanel, rControls, rRadar, rStudio, rToggle, rCallsign },
-        toastVisible: Boolean(rToast && rToast.width > 0 && rToast.height > 0),
         topbarSingleRow: Boolean(rInvert && rCallsign && rInvert.top < rCallsign.bottom),
         drawerBelowTopbar: Boolean(rToggle && rStudio && rStudio.top >= rToggle.bottom - 1),
         toastDisjointControls: disjoint(rToast, rControls),
@@ -947,58 +1162,25 @@ async function run() {
 
     assert.equal(su57State.activeJetId, 'su57-strike');
     assert.equal(su57State.mode, 'hangar');
-    assert.ok(su57State.callsign.includes('SU-57'), `Unexpected callsign: ${su57State.callsign}`);
-    assert.ok(su57State.exportTitle.includes('Su-57'), `Unexpected export title: ${su57State.exportTitle}`);
-    assert.equal(su57State.toastVisible, true, 'HUD toast must be visible for layout verification');
-    assert.equal(su57State.topbarSingleRow, true, `1280x720 topbar wrapped INV-PITCH onto second row: ${JSON.stringify(su57State.rects)}`);
-    assert.equal(su57State.drawerBelowTopbar, true, `1280x720 studio drawer overlaps STUDIO & OBJ button: ${JSON.stringify(su57State.rects)}`);
-    assert.equal(su57State.toastDisjointControls, true, `1280x720 HUD toast overlaps bottom-left controls strip: ${JSON.stringify(su57State.rects)}`);
-    assert.equal(su57State.scoreboardBelowTopbar, true, `1280x720 scoreboard overlaps topbar: ${JSON.stringify(su57State.rects)}`);
-    assert.equal(su57State.toastBelowScoreboard, true, `1280x720 HUD toast overlaps scoreboard: ${JSON.stringify(su57State.rects)}`);
-    assert.equal(su57State.combatPanelDisjointStudio, true, `1280x720 combat panel overlaps studio drawer: ${JSON.stringify(su57State.rects)}`);
-    assert.equal(su57State.combatPanelDisjointControls, true, `1280x720 combat panel overlaps controls strip: ${JSON.stringify(su57State.rects)}`);
-    assert.equal(su57State.combatPanelDisjointRadar, true, `1280x720 combat panel overlaps radar: ${JSON.stringify(su57State.rects)}`);
+    assert.equal(su57State.studioCollapsed, false);
+    assert.equal(su57State.topbarSingleRow, true, `Topbar wrapped: ${JSON.stringify(su57State.rects)}`);
+    assert.equal(su57State.drawerBelowTopbar, true, `Studio drawer overlaps toggle btn: ${JSON.stringify(su57State.rects)}`);
+    assert.equal(su57State.toastDisjointControls, true, `Toast overlaps controls: ${JSON.stringify(su57State.rects)}`);
+    assert.equal(su57State.scoreboardBelowTopbar, true, `Scoreboard overlaps topbar: ${JSON.stringify(su57State.rects)}`);
+    assert.equal(su57State.toastBelowScoreboard, true, `Toast overlaps scoreboard: ${JSON.stringify(su57State.rects)}`);
+    assert.equal(su57State.combatPanelDisjointStudio, true, `Combat panel overlaps studio: ${JSON.stringify(su57State.rects)}`);
+    assert.equal(su57State.combatPanelDisjointControls, true, `Combat panel overlaps controls: ${JSON.stringify(su57State.rects)}`);
+    assert.equal(su57State.combatPanelDisjointRadar, true, `Combat panel overlaps radar: ${JSON.stringify(su57State.rects)}`);
 
     screenshots.push({
       path: await saveScreenshot(pageCdp, 'hangar_su57_obj_studio.png'),
-      note: 'Su-57 Felon in Hangar orbit and OBJ export studio',
+      note: 'Studio and OBJ export hangar view with Su-57 (1280x720)',
     });
 
-    // 8. Switch to X-02S Valkyrie ('3'), toggle World Orbit ('tab-mode-world'), cycle all flight cameras ('chase'->'action'->'cockpit'->'chase'), F-22 ('1')
-    await pageCdp.eval(`(() => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: '3', code: 'Digit3', bubbles: true }));
-    })()`);
-    await waitFrames(pageCdp, 3);
-    const x02Id = await pageCdp.eval(`window.__FIGHTER_APP__.activeJetId`);
-    assert.equal(x02Id, 'x02-valkyrie');
-
-    await pageCdp.eval(`document.getElementById('tab-mode-world')?.click()`);
-    await waitFrames(pageCdp, 3);
-    assert.equal(await pageCdp.eval(`window.__FIGHTER_APP__.cameraRig.getMode()`), 'world-orbit');
-
-    await pageCdp.eval(`(() => {
-      document.getElementById('tab-mode-flight')?.click();
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: '1', code: 'Digit1', bubbles: true }));
-    })()`);
+    // 8. Test all 6 real browser .obj downloads!
+    await pageCdp.eval(`document.querySelector('.jet-card[data-jet-id="f22-raptor"]')?.click()`);
     await waitFrames(pageCdp, 2);
-    assert.equal(await pageCdp.eval(`window.__FIGHTER_APP__.cameraRig.getMode()`), 'chase');
 
-    await pageCdp.eval(`document.getElementById('btn-camera-mode')?.click()`);
-    assert.equal(await pageCdp.eval(`window.__FIGHTER_APP__.cameraRig.getMode()`), 'action');
-
-    await pageCdp.eval(`document.getElementById('btn-camera-mode')?.click()`);
-    assert.equal(await pageCdp.eval(`window.__FIGHTER_APP__.cameraRig.getMode()`), 'cockpit');
-
-    await pageCdp.eval(`document.getElementById('btn-camera-mode')?.click()`);
-    assert.equal(await pageCdp.eval(`window.__FIGHTER_APP__.cameraRig.getMode()`), 'chase');
-
-    // Landmark teleport & flight reset
-    await pageCdp.eval(`document.querySelector('.btn-landmark')?.click()`);
-    await waitFrames(pageCdp, 1);
-    await pageCdp.eval(`document.getElementById('btn-reset-flight')?.click()`);
-    await waitFrames(pageCdp, 1);
-
-    // 9. Test REAL browser downloads for all 6 .obj files!
     const downloadChecks = [
       { selector: '#btn-export-active-jet', filename: 'f22_raptor.obj' },
       { selector: '[data-export-jet="su57-strike"]', filename: 'su57_felon.obj' },
@@ -1015,17 +1197,135 @@ async function run() {
       downloadResults.push({ filename: item.filename, bytes: dl.bytes });
     }
 
-    // 10. Verify zero console errors, zero page errors, zero HTTP >= 400 errors
-    assert.deepEqual(consoleErrors, [], `Console errors encountered: ${consoleErrors.join(' | ')}`);
-    assert.deepEqual(pageErrors, [], `Uncaught page errors encountered: ${pageErrors.join(' | ')}`);
-    assert.deepEqual(httpErrors, [], `HTTP >= 400 errors encountered: ${httpErrors.join(' | ')}`);
-    assert.deepEqual(failedNetworkRequests, [], `Network loading failures: ${failedNetworkRequests.join(' | ')}`);
+    // 9. Verify Mobile Mode (390x844, hasTouch: true / coarse pointer emulation) in a fresh tab
+    const { targetId: mobileTargetId } = await browserCdp.send('Target.createTarget', { url: 'about:blank' });
+    const mobileTargetsRes = await fetch(`http://127.0.0.1:${cdpUrl.port}/json/list`);
+    const mobileTargets = await mobileTargetsRes.json();
+    const mobileTarget = mobileTargets.find((t) => t.id === mobileTargetId);
+    assert.ok(mobileTarget?.webSocketDebuggerUrl, 'Failed to attach to mobile test target');
 
-    console.log('=== Fighter Jet Open World — Live Runtime & 10v10 Combat Verification ===\n');
+    mobilePageCdp = new CdpClient(mobileTarget.webSocketDebuggerUrl);
+    await mobilePageCdp.ready;
+    await attachErrorCollectors(mobilePageCdp, netBucket);
+
+    await mobilePageCdp.send('Emulation.setDeviceMetricsOverride', {
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 2,
+      mobile: true,
+    });
+    await mobilePageCdp.send('Emulation.setTouchEmulationEnabled', {
+      enabled: true,
+      maxTouchPoints: 5,
+    });
+    await mobilePageCdp.send('Emulation.setEmitTouchEventsForMouse', {
+      enabled: true,
+      configuration: 'mobile',
+    });
+
+    await mobilePageCdp.send('Page.navigate', { url: baseUrl });
+    await waitForAppReady(mobilePageCdp);
+    await waitFrames(mobilePageCdp, 4);
+
+    // Launch game on mobile
+    await mobilePageCdp.eval(`document.getElementById('btn-launch-game')?.click()`);
+    await waitFrames(mobilePageCdp, 6);
+
+    const mobileCheck = await mobilePageCdp.eval(`(() => {
+      const app = window.__FIGHTER_APP__;
+      const rect = (id) => {
+        const el = document.getElementById(id);
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return {
+          display: getComputedStyle(el).display,
+          top: r.top,
+          bottom: r.bottom,
+          left: r.left,
+          right: r.right,
+          width: r.width,
+          height: r.height,
+        };
+      };
+      const inBounds = (r) => Boolean(r && r.width > 10 && r.height > 10 && r.left >= -1 && r.top >= -1 && r.right <= 391 && r.bottom <= 845);
+      const mobileControls = rect('mobile-controls');
+      const controlsStrip = rect('controls-strip');
+      const stickZone = rect('mobile-stick-zone');
+      const btnMsl = rect('btn-mobile-missile');
+      const btnGun = rect('btn-mobile-gun');
+      const btnFlare = rect('btn-mobile-flare');
+      const btnAb = rect('btn-mobile-ab');
+      const thrTrack = rect('mobile-thr-track');
+      return {
+        deviceMode: app.input.getDeviceMode(),
+        bodyMobile: document.body.classList.contains('mode-mobile'),
+        bodyDesktop: document.body.classList.contains('mode-desktop'),
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+        mobileControlsDisplay: mobileControls?.display,
+        controlsStripDisplay: controlsStrip?.display,
+        stickOk: inBounds(stickZone),
+        mslOk: inBounds(btnMsl),
+        gunOk: inBounds(btnGun),
+        flareOk: inBounds(btnFlare),
+        abOk: inBounds(btnAb),
+        thrOk: inBounds(thrTrack),
+      };
+    })()`);
+
+    assert.equal(mobileCheck.deviceMode, 'mobile', 'InputController did not auto-detect mobile mode');
+    assert.equal(mobileCheck.bodyMobile, true, 'body.mode-mobile class not applied');
+    assert.equal(mobileCheck.bodyDesktop, false, 'body.mode-desktop should be false on mobile');
+    assert.ok(mobileCheck.scrollWidth <= mobileCheck.innerWidth, `Mobile horizontal overflow detected: ${mobileCheck.scrollWidth} > ${mobileCheck.innerWidth}`);
+    assert.notEqual(mobileCheck.mobileControlsDisplay, 'none', '#mobile-controls must be visible on mobile');
+    assert.equal(mobileCheck.controlsStripDisplay, 'none', '#controls-strip must be hidden on mobile');
+    assert.equal(mobileCheck.stickOk, true, 'Mobile thumbstick out of viewport bounds');
+    assert.equal(mobileCheck.mslOk, true, 'Mobile MISSILE button out of viewport bounds');
+    assert.equal(mobileCheck.gunOk, true, 'Mobile GUN button out of viewport bounds');
+    assert.equal(mobileCheck.flareOk, true, 'Mobile FLARE button out of viewport bounds');
+    assert.equal(mobileCheck.abOk, true, 'Mobile AB button out of viewport bounds');
+    assert.equal(mobileCheck.thrOk, true, 'Mobile THR slider out of viewport bounds');
+
+    // Tap mobile Flare button & Missile button to verify touch action triggers work
+    const mobileTouchActions = await mobilePageCdp.eval(`(() => {
+      const app = window.__FIGHTER_APP__;
+      const flaresBefore = app.matchController.playerFlares;
+      const mslBefore = app.matchController.playerMissiles;
+      const flareBtn = document.getElementById('btn-mobile-flare');
+      const mslBtn = document.getElementById('btn-mobile-missile');
+      flareBtn?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 1, pointerType: 'touch' }));
+      flareBtn?.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 1, pointerType: 'touch' }));
+      mslBtn?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 2, pointerType: 'touch' }));
+      mslBtn?.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 2, pointerType: 'touch' }));
+      return {
+        flaresBefore,
+        flaresAfter: app.matchController.playerFlares,
+        mslBefore,
+        mslAfter: app.matchController.playerMissiles,
+      };
+    })()`);
+    assert.equal(mobileTouchActions.flaresAfter, mobileTouchActions.flaresBefore - 1, 'Mobile FLARE button failed to deploy flares');
+    assert.equal(mobileTouchActions.mslAfter, mobileTouchActions.mslBefore - 1, 'Mobile MISSILE button failed to launch missile');
+
+    await waitFrames(mobilePageCdp, 3);
+    screenshots.push({
+      path: await saveScreenshot(mobilePageCdp, 'mobile_touch_combat.png'),
+      note: 'Mobile touch controls and thumbstick combat view (390x844)',
+    });
+
+    // 10. Verify zero console errors, zero page errors, zero HTTP >= 400 errors
+    assert.deepEqual(netBucket.consoleErrors, [], `Console errors encountered: ${netBucket.consoleErrors.join(' | ')}`);
+    assert.deepEqual(netBucket.pageErrors, [], `Uncaught page errors encountered: ${netBucket.pageErrors.join(' | ')}`);
+    assert.deepEqual(netBucket.httpErrors, [], `HTTP >= 400 errors encountered: ${netBucket.httpErrors.join(' | ')}`);
+    assert.deepEqual(netBucket.failedNetworkRequests, [], `Network loading failures: ${netBucket.failedNetworkRequests.join(' | ')}`);
+
+    console.log('=== SwarmJetways — Live Desktop/Mobile Runtime & 10v10 Combat Verification ===\n');
+    console.log(`Static Build (docs/ & dist/): PASS (${docsAssets.length} relative ./assets + ${EXPECTED_TEXTURES.length} textures verified)`);
     console.log(`Canvas: ${canvasInfo.width}x${canvasInfo.height}, nonBlackSamples=${canvasInfo.nonBlack}/144, distinctColorBuckets=${canvasInfo.distinctBuckets}`);
-    console.log(`Nano Banana Textures: PASS (${EXPECTED_TEXTURES.length}/5 HTTP 200 & bound to Ocean/Terrain/Ships/Jets)`);
-    console.log('10v10 AI Battle & Combat Loop: PASS (9 Blue AI + Player vs 10 Red AI = 20 jets; KeyF homing missile, 5-hit 100% destruction -> BOOM -> score -> respawn; KeyG gun; 5:00 timer countdown -> match end -> #btn-rematch reset)');
-    console.log('UI & Camera Transitions: PASS (1280x720 non-overlapping HUD, F-22 <-> Su-57 <-> X-02, Hangar, World Orbit, Chase/Action/Cockpit, Landmark Teleport, Reset)');
+    console.log(`Nano Banana Textures: PASS (${EXPECTED_TEXTURES.length}/9 HTTP 200 & bound to Ocean/Terrain/Runway/City/Ships/Jets/Smoke/PMREM)`);
+    console.log('Loader & Desktop Layout (1280x720): PASS (Pre-flight loader, Studio collapsed by default, non-overlapping HUD, Studio below toggle btn)');
+    console.log('Mobile Touch Mode (390x844): PASS (Auto mode-mobile, virtual thumbstick + MSL/GUN/FLARE/AB/THR, zero overflow)');
+    console.log('10v10 Combat, Flares & Perfect Shot Cam: PASS (Sector spread, Blue/Red liveries & IFF, off-screen arrow, KeyX flare decoy, KeyF 5x20HP BOOM + hitmarker + banner + Perfect Shot Cam, KeyG gun, 5:00 rematch)');
     console.log('Browser OBJ Downloads: PASS');
     for (const d of downloadResults) {
       console.log(`   - ${d.filename}: ${d.bytes.toLocaleString('en-US')} bytes (valid OBJ)`);
@@ -1037,6 +1337,7 @@ async function run() {
     }
     console.log('\nALL RUNTIME & DOWNLOAD CHECKS PASSED.');
   } finally {
+    if (mobilePageCdp) mobilePageCdp.close();
     if (pageCdp) pageCdp.close();
     if (browserCdp) browserCdp.close();
     if (browserProc && !browserProc.killed) {

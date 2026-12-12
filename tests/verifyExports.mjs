@@ -1,27 +1,45 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as THREE from 'three';
 
 import { JET_CATALOG, getJetMeta } from '../src/jets/jetCatalog.js';
 import { createJetModel, createJetExportGroup } from '../src/jets/jetFactory.js';
 import { buildOpenWorld } from '../src/world/worldBuilder.js';
 import {
+  TEXTURE_PATHS,
+  isBrowserTextureEnvironment,
   loadGameTextures,
   applyTerrainTextures,
   applyOceanTextures,
   applyShipTextures,
+  applyRunwayTextures,
+  applyCityTextures,
   applyJetTextures,
+  getSmokeFireTexture,
+  createSkyEnvironmentMap,
   disposeTextures,
 } from '../src/world/textureManager.js';
 import { FlightPhysics } from '../src/flight/flightPhysics.js';
 import { WeaponSystem, MISSILE_DAMAGE } from '../src/combat/weaponSystem.js';
 import { AiPilotManager } from '../src/combat/aiPilotManager.js';
-import { MatchController, MATCH_DURATION_SECONDS } from '../src/combat/matchController.js';
+import {
+  MatchController,
+  MATCH_DURATION_SECONDS,
+  PLAYER_MAX_MISSILES,
+  PLAYER_MAX_FLARES,
+} from '../src/combat/matchController.js';
 import {
   inspectExportGroup,
   generateObjText,
   formatBytes,
   formatNumber,
 } from '../src/export/objExporterService.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const PROJECT_ROOT = path.resolve(__dirname, '..');
 
 function parseObjSummary(objText) {
   let objectCount = 0;
@@ -213,12 +231,47 @@ function run() {
       `${jetId}: generateObjText mutated source root position`
     );
 
-    // Verify team tinting & Node-safe applyTexturePack do not mutate createJetExportGroup()
-    const teamRedModel = createJetModel(jetId, { team: 'red', teamColor: 0xff3b1f });
+    // Verify team tinting (blue vs red vs player), excludeFromObj, and Node-safe applyTexturePack
+    const teamBlueModel = createJetModel(jetId, { team: 'blue', excludeFromObj: true });
+    const teamPlayerModel = createJetModel(jetId, { team: 'blue', isPlayer: true });
+    const teamRedModel = createJetModel(jetId, { team: 'red', excludeFromObj: true });
+
+    const collectColors = (grp) => {
+      const hexSet = new Set();
+      grp.traverse((child) => {
+        if (child.isMesh && child.material?.color) {
+          hexSet.add(child.material.color.getHex());
+        }
+      });
+      return hexSet;
+    };
+    const blueColors = collectColors(teamBlueModel.exportGroup);
+    const redColors = collectColors(teamRedModel.exportGroup);
+    const playerColors = collectColors(teamPlayerModel.exportGroup);
+    assert.notDeepEqual(
+      Array.from(blueColors).sort(),
+      Array.from(redColors).sort(),
+      `${jetId}: blue and red team liveries must have distinct colors`
+    );
+    assert.notDeepEqual(
+      Array.from(playerColors).sort(),
+      Array.from(redColors).sort(),
+      `${jetId}: player and red team liveries must have distinct colors`
+    );
+    assert.equal(teamRedModel.root.userData.excludeFromObj, true, `${jetId}: red model root missing excludeFromObj`);
+    assert.equal(
+      teamRedModel.exportGroup.userData.excludeFromObj,
+      true,
+      `${jetId}: red model exportGroup missing excludeFromObj`
+    );
+
     const nodePack = loadGameTextures();
     assert.equal(nodePack.isNode, true, 'loadGameTextures() must report isNode=true in Node');
+    assert.equal(isBrowserTextureEnvironment(), false, 'isBrowserTextureEnvironment() must be false in Node');
     assert.equal(teamRedModel.applyTexturePack(nodePack), false, 'applyTexturePack must safely no-op in Node');
     assert.equal(applyJetTextures(teamRedModel.exportGroup, nodePack), false, 'applyJetTextures must safely no-op in Node');
+    assert.equal(getSmokeFireTexture(nodePack), null, 'getSmokeFireTexture must return null in Node');
+    assert.equal(createSkyEnvironmentMap(null, null), null, 'createSkyEnvironmentMap must return null in Node');
     const cleanAfterTeamRes = assertValidObjOutput(
       `JetExportGroupAfterTeam(${jetId})`,
       createJetExportGroup(jetId),
@@ -267,13 +320,31 @@ function run() {
   assert.ok(Array.isArray(world.ships) && world.ships.length === 4, 'expected 4 naval ships');
   assert.ok(world.harbor?.group instanceof THREE.Group, 'harbor.group missing');
   assert.ok(world.terrainMesh?.isMesh && world.oceanMesh?.isMesh, 'terrainMesh/oceanMesh missing');
+  assert.ok(world.runwayMesh?.isMesh && world.cityMesh?.isMesh, 'runwayMesh/cityMesh missing');
   assert.ok(world.airbaseSpawn?.position instanceof THREE.Vector3, 'airbaseSpawn.position missing');
+
+  const texEntries = Object.entries(TEXTURE_PATHS);
+  assert.equal(texEntries.length, 9, `Expected 9 TEXTURE_PATHS, got ${texEntries.length}`);
+  for (const [key, relUrl] of texEntries) {
+    assert.ok(relUrl.startsWith('./textures/'), `TEXTURE_PATHS.${key} must use relative ./textures/ path, got ${relUrl}`);
+    const diskPath = path.join(PROJECT_ROOT, 'public', relUrl.replace(/^\.\//, ''));
+    assert.ok(fs.existsSync(diskPath), `Missing texture PNG on disk for ${key}: ${diskPath}`);
+  }
+
   const nodeTexPack = loadGameTextures();
   assert.equal(applyTerrainTextures(world.terrainMesh, nodeTexPack), false);
   assert.equal(applyOceanTextures(world.oceanMesh, nodeTexPack).applied, false);
   assert.equal(applyShipTextures(world.exportStructuresGroup, nodeTexPack), false);
+  assert.equal(applyRunwayTextures(world.exportStructuresGroup, nodeTexPack), false);
+  assert.equal(applyCityTextures(world.exportStructuresGroup, nodeTexPack), false);
   assert.equal(
-    world.applyTexturePack(nodeTexPack, { applyTerrainTextures, applyOceanTextures, applyShipTextures }).applied,
+    world.applyTexturePack(nodeTexPack, {
+      applyTerrainTextures,
+      applyOceanTextures,
+      applyShipTextures,
+      applyRunwayTextures,
+      applyCityTextures,
+    }).applied,
     false
   );
   disposeTextures(nodeTexPack);
@@ -471,18 +542,39 @@ function run() {
   assert.deepEqual(counts, { blueAi: 9, blueTotal: 10, redAi: 10, redTotal: 10, totalAi: 19 });
   assert.equal(MISSILE_DAMAGE, 20);
   assert.equal(MATCH_DURATION_SECONDS, 300);
+  assert.equal(PLAYER_MAX_MISSILES, 6);
+  assert.equal(PLAYER_MAX_FLARES, 6);
 
-  // Fire missile, bullet, and explosion and verify every combat mesh has excludeFromObj === true
+  // Verify 10v10 AI squadrons start spread across sectors (not clumped at origin)
+  const sectors = new Set(aiPilotManager.jets.map((j) => j.sector).filter(Boolean));
+  assert.ok(sectors.size >= 4, `Expected AI spread across >= 4 tactical sectors, got ${sectors.size}`);
+  let minPairDist = Infinity;
+  let maxOriginDist = 0;
+  for (let i = 0; i < aiPilotManager.jets.length; i++) {
+    const a = aiPilotManager.jets[i].position;
+    maxOriginDist = Math.max(maxOriginDist, Math.hypot(a.x, a.z));
+    for (let k = i + 1; k < aiPilotManager.jets.length; k++) {
+      const b = aiPilotManager.jets[k].position;
+      minPairDist = Math.min(minPairDist, a.distanceTo(b));
+    }
+  }
+  assert.ok(maxOriginDist >= 900, `Expected AI spread across map (>= 900m), got ${maxOriginDist.toFixed(1)}m`);
+  assert.ok(minPairDist >= 80, `Expected AI minimum pairwise separation >= 80m, got ${minPairDist.toFixed(1)}m`);
+
+  // Fire missile, bullet, flares, and explosion and verify every combat mesh has excludeFromObj === true
   const redTarget = aiPilotManager.jets.find((j) => j.team === 'red');
   assert.ok(redTarget, 'missing red AI target');
   weaponSystem.fireMissile({
     shooterId: 'player',
+    shooterCallsign: 'APEX-01',
     team: 'blue',
+    shooterTeam: 'blue',
     origin: new THREE.Vector3(0, 220, 400),
     quaternion: new THREE.Quaternion(),
     initialSpeed: 180,
     target: redTarget,
     targetId: redTarget.id,
+    wasLocked: true,
     damage: MISSILE_DAMAGE,
   });
   weaponSystem.fireBullet({
@@ -491,6 +583,15 @@ function run() {
     origin: new THREE.Vector3(0, 220, 400),
     direction: new THREE.Vector3(0, 0, -1),
   });
+  const flareRes = weaponSystem.deployFlares({
+    origin: new THREE.Vector3(0, 220, 400),
+    velocity: new THREE.Vector3(0, 0, -160),
+    quaternion: new THREE.Quaternion(),
+    team: 'blue',
+    shooterId: 'player',
+    shooterCallsign: 'APEX-01',
+  });
+  assert.equal(flareRes.count, 6);
   weaponSystem.spawnExplosion(new THREE.Vector3(10, 220, 350), 1.0);
 
   for (const grp of [aiPilotManager.root, aiPilotManager.trailsRoot, weaponSystem.root]) {
@@ -500,7 +601,7 @@ function run() {
     });
   }
 
-  // Verify 5 missile hits = 100% damage -> explosion + score increment + respawn
+  // Verify 5 locked missile hits = 100% damage -> lastHitBanner + perfectShotEvent + score + respawn
   for (let hit = 1; hit <= 5; hit++) {
     const res = matchController.handleWeaponHit({
       type: 'missile',
@@ -510,12 +611,20 @@ function run() {
       shooterId: 'player',
       shooterCallsign: 'APEX-01',
       team: 'blue',
+      shooterTeam: 'blue',
+      wasLocked: true,
       position: redTarget.position.clone(),
     });
     assert.equal(res.damaged, true);
     assert.equal(res.destroyed, hit === 5);
     assert.equal(redTarget.hp, Math.max(0, 100 - hit * 20));
   }
+  const combatSnap = matchController.getCombatState({
+    jets: aiPilotManager.getCombatContacts(),
+    missiles: weaponSystem.getActiveMissiles(),
+  });
+  assert.ok(combatSnap.lastHitBanner?.text, 'expected lastHitBanner after player kill');
+  assert.equal(combatSnap.perfectShotEvent?.type, 'kill', 'expected perfectShotEvent kill trigger');
   assert.equal(redTarget.alive, false);
   assert.equal(matchController.blueScore, 1);
   assert.equal(matchController.playerKills, 1);
