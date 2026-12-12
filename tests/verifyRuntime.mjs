@@ -1125,9 +1125,13 @@ async function run() {
       document.getElementById('btn-toggle-studio')?.click();
       document.querySelector('.jet-card[data-jet-id="su57-strike"]')?.click();
       document.getElementById('tab-mode-hangar')?.click();
-      window.__FIGHTER_APP__.hud.showToast('Hangar 3D Orbit Preview — Drag to Inspect Aircraft', 8000);
     })()`);
-    await waitFrames(pageCdp, 3);
+    await waitFrames(pageCdp, 2);
+    await new Promise((r) => setTimeout(r, 320));
+    await pageCdp.eval(
+      `window.__FIGHTER_APP__.hud.showToast('Hangar 3D Orbit Preview — Drag to Inspect Aircraft', 30000)`
+    );
+    await waitFrames(pageCdp, 1);
 
     const su57State = await pageCdp.eval(`(() => {
       const rect = (id) => {

@@ -618,6 +618,13 @@
       </aside>
     </div>
 
+    <!-- RAW_PAGES_FALLBACK_START -->
+    <script>
+      if (!location.pathname.includes('/docs/')) {
+        location.replace('./docs/' + location.search + location.hash);
+      }
+    </script>
+    <!-- RAW_PAGES_FALLBACK_END -->
     <script type="module" src="./src/main.js"></script>
   </body>
 </html>
